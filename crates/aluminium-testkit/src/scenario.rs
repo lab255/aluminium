@@ -126,8 +126,14 @@ impl Locator {
                 .filter(|_| *role != aluminium_core::ButtonRole::Normal)
                 .find(|n| n.button_role == *role),
         };
-        hit.map(|n| n.id)
-            .ok_or_else(|| format!("no widget matches {self}"))
+        hit.map(|n| n.id).ok_or_else(|| match self {
+            // The divider that the core makes is a widget; a platform's own, which
+            // has no keys, is none.
+            Locator::TestId(id) if is_divider(id) => {
+                crate::native::hooks::missing_hook_named("split_divider_keys")
+            }
+            _ => format!("no widget matches {self}"),
+        })
     }
 
     /// The widget and the action that perform `action` on what this
@@ -2546,6 +2552,12 @@ fn drag_divider<T: ScenarioTarget + ?Sized>(
         y,
         press,
     })
+}
+
+/// Whether `test_id` is a composed split view's divider's: `<split>-divider-<n>`.
+fn is_divider(test_id: &str) -> bool {
+    let end = test_id.rsplit_once("-divider-");
+    end.is_some_and(|(_, n)| n.parse::<usize>().is_ok())
 }
 
 /// `SetDate` or `SetColor` on the picker at `locator`: on the platform's own

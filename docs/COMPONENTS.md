@@ -361,7 +361,7 @@ What WS-3 Phase B encodes for the bindings. `Bound<T>` is a value, or a signal t
 | `ToolbarItem` | `role: Command(id) \| Search { placeholder, text } \| FlexibleSpace \| Separator \| Choice { id, options: Vec<(title, icon)>, selected: Signal<usize> }`, `placement` | | `search(text)` |
 | `Sidebar<K>` | `selection`, `label` | `sections`, `footer`, `actions` | `context_menu(key) -> Menu` |
 | `SidebarItem<K>` | `key`, `title`, `icon`, `badge: Option<Bound<String>>`, `test_id: Option<String>` | | |
-| `NavigationSplit` | `sidebar_width`, `collapse_below`, `autosave`, `sidebar_title` | `sidebar`, `content`, `inspector` | |
+| `NavigationSplit` | `sidebar_width`, `collapse_below`, `autosave`, `sidebar_title`, `dividers`, `split_strings` | `sidebar`, `content`, `inspector` | |
 | `Tab<K>` | `key`, `title`, `icon` | `content` | |
 | `SettingsPane` | `title`, `icon` | `content` | |
 | `Alert` | `title`, `message`, `style`, `actions: Vec<{ title, role }>`, `suppression: Option<String>` | | `choose(index)` |

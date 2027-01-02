@@ -201,8 +201,11 @@ pub(super) fn apply_prop(w: &mut FakeWidget, prop: Prop) {
             );
             for pane in &panes {
                 assert!(pane.is_valid(), "invalid split pane {pane:?}");
+                // Collapsed by the window's width, where the user may not
+                // (`SplitDividers::Fixed`).
+                let fixed = pane.min == pane.max;
                 assert!(
-                    !pane.collapsed || pane.collapsible,
+                    !pane.collapsed || pane.collapsible || fixed,
                     "pane {pane:?} collapsed but not collapsible"
                 );
             }

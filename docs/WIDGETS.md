@@ -1728,11 +1728,13 @@ collapsed pane stays at the edge, and the user can drag the pane out there.
 `Pane::label("Sidebar")` names it "Resize Sidebar", and `.strings(..)` has the words
 in the app's language.
 
-On macOS and GNOME the divider is the system's own, with the keys and the name that
-the system gives it. On iPad it is a line that the user cannot move yet.
+On macOS the divider is AppKit's and on GNOME the backend's own. Both take the pointer
+and neither takes the keys yet: Tab passes them and no arrow key moves them, also with
+`Adjustable`. VoiceOver can set the size of AppKit's, but the app does not hear of it
+and lays the panes out as before. On iPad it is a line that the user cannot move yet.
 
-`autosave` is the native split view's own, on macOS. On Windows nothing is stored:
-keep what `on_change` reports and give it to `Pane::size`.
+`autosave` is stored on macOS only. On Windows, Linux and iPad nothing is stored: keep
+what `on_change` reports and give it to `Pane::size`.
 
 ## Overlays and popovers
 

@@ -4907,7 +4907,7 @@ pub fn split_pane_offsets_in(panes: &[SplitPane], extent: f32) -> Vec<f32> {
 /// The pane before it keeps its limits, and grows at most into the room that the
 /// later panes leave: a fixed one at the size it shows, the last at its minimum.
 /// A collapsible pane dragged below half its minimum collapses and keeps its
-/// size. Backends and the references share it.
+/// size; one that is collapsed and not collapsible stays so. Backends and the references share it.
 pub fn split_dragged(
     panes: &[SplitPane],
     extent: f32,
@@ -4915,6 +4915,9 @@ pub fn split_dragged(
     position: f32,
 ) -> Option<Vec<SplitPane>> {
     if divider + 1 >= panes.len() {
+        return None;
+    }
+    if panes[divider].collapsed && !panes[divider].collapsible {
         return None;
     }
     let start = split_pane_offsets_in(panes, extent)[divider];

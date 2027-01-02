@@ -38,14 +38,15 @@ pub struct Pane {
 pub enum SplitDividers {
     /// With the pointer, with the keys once Tab has reached the divider, and
     /// with assistive technology. A native split view
-    /// ([`Capabilities::split_views`](crate::Capabilities::split_views))
-    /// has the keys that the platform gives it.
+    /// ([`Capabilities::split_views`](crate::Capabilities::split_views), on macOS
+    /// and GNOME) has no keys yet.
     #[default]
     Adjustable,
     /// As `Adjustable`, without the keys: Tab passes the dividers.
     PointerOnly,
-    /// Not at all: a line between the panes. Each pane has the size that the
-    /// app gives it, and [`SplitView::collapse_below`] holds.
+    /// Not at all: a line between the panes. Each pane but the last has the size
+    /// that the app gives it, however narrow the window is, and
+    /// [`SplitView::collapse_below`] holds.
     Fixed,
 }
 
@@ -227,10 +228,9 @@ impl SplitView {
     }
 
     /// Let the backend persist the divider positions across launches
-    /// under `name` (AppKit's autosave name). Only a native split view
-    /// ([`Capabilities::split_views`](crate::Capabilities::split_views)) does.
-    /// Elsewhere, on Windows, nothing is stored: keep what
-    /// [`on_change`](Self::on_change) reports, and give it to [`Pane::size`].
+    /// under `name` (AppKit's autosave name). Only macOS does. Elsewhere
+    /// nothing is stored: keep what [`on_change`](Self::on_change) reports,
+    /// and give it to [`Pane::size`].
     pub fn autosave(mut self, name: impl Into<String>) -> Self {
         self.autosave = name.into();
         self
@@ -263,9 +263,10 @@ pub(super) struct Specs {
 
 /// The protocol's view of the panes.
 pub(super) fn native_panes(specs: &Specs, state: &[PaneState]) -> Vec<SplitPane> {
-    let all = specs.panes.iter().zip(&specs.roles).zip(state);
-    all.map(|((&(min, max, collapsible), &role), s)| {
-        let (min, max) = match specs.fixed && max.is_finite() {
+    let last = state.len() - 1;
+    let all = specs.panes.iter().zip(&specs.roles).zip(state).enumerate();
+    all.map(|(i, ((&(min, max, collapsible), &role), s))| {
+        let (min, max) = match specs.fixed && i != last {
             true => (s.size, s.size),
             false => (min, max),
         };
@@ -344,6 +345,7 @@ impl From<SplitView> for View {
 
         // Without the capability: a row of panes, the same sizes and
         // collapsing, with dividers of the core's own.
+        let fixed = specs.fixed;
         let mut el = Element::new(if native {
             ElementKind::SplitView
         } else {
@@ -428,6 +430,9 @@ impl From<SplitView> for View {
                 pane_el.interaction.restyle = Some(Rc::new(move |style| {
                     let size = state.with(|s| s[i].size);
                     style.width = Dim::Px(size);
+                    if fixed {
+                        style.min_width = Dim::Px(size);
+                    }
                 }));
             }
             pane_el.interaction.hidden = Some(super::Reactive::Dynamic(Rc::new(move || {

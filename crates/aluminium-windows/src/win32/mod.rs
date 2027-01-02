@@ -226,6 +226,8 @@ mod tests_ring;
 #[cfg(test)]
 mod tests_set_aside;
 #[cfg(test)]
+mod tests_split;
+#[cfg(test)]
 mod tests_standard_and_steps;
 #[cfg(test)]
 mod tests_states;

@@ -2516,8 +2516,9 @@ the dividers itself: over each line lies a `Surface` without paint, 7 points
 wide, that takes the pointer, the focus and the keys and has an
 `AccessibilityRange` on the role `Separator`. `split_dragged(panes, extent,
 divider, position)` is what a drag does, here and in the headless backend.
-With `SplitDividers::Fixed` a native split view gets each pane with its size as
-both limits. A
+With `SplitDividers::Fixed` a native split view gets each pane but the last with
+its size as both limits, and not collapsible; `collapse_below` still collapses it,
+and then the user cannot drag it out. A
 split view's pane count is fixed for its widget: a rebuild with another
 count mounts a new `SplitView`. The headless backend is the reference for
 clamping and collapse.

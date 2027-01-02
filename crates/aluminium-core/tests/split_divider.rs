@@ -248,6 +248,27 @@ fn the_keys_move_the_divider_and_collapse_the_pane() {
 }
 
 #[test]
+fn an_arrow_key_never_collapses_a_pane() {
+    let content = || {
+        let first = Pane::new(Text::new("first")).size(18.0).limits(12.0, 90.0);
+        SplitView::new()
+            .pane(first.collapsible())
+            .pane(Pane::new(Text::new("second").test_id("content")))
+            .test_id("split")
+            .into()
+    };
+    let mut caps = headless_capabilities();
+    caps.split_views = false;
+    let window = Window::new("Split", content).size(800.0, 500.0);
+    let mut ui = HeadlessUi::with_capabilities(App::new().window(window), caps);
+    ui.focus(divider(&ui).unwrap());
+    for _ in 0..2 {
+        key(&mut ui, Key::ArrowLeft, Modifiers::NONE);
+        assert_eq!(range(&ui).text, "12 points");
+    }
+}
+
+#[test]
 fn return_is_the_default_buttons_where_the_pane_does_not_collapse() {
     let clicks = Rc::new(Cell::new(0));
     let counted = clicks.clone();
@@ -403,6 +424,18 @@ fn a_pane_the_user_collapsed_stays_so_when_the_window_is_wide_again() {
     assert!(divider(&ui).is_some(), "it can be dragged out");
     ui.resize(WINDOW, 800.0, 500.0);
     assert_eq!(shown(&ui), (221.0, false));
+    // The width did it, and then the user had it shown and collapsed it.
+    ui.resize(WINDOW, 500.0, 500.0);
+    for hidden in [false, true] {
+        let id = divider(&ui).unwrap();
+        ui.focus(id);
+        key(&mut ui, Key::Enter, Modifiers::NONE);
+        assert_eq!(shown(&ui).1, hidden);
+    }
+    ui.resize(WINDOW, 800.0, 500.0);
+    assert_eq!(shown(&ui), (0.0, true));
+    key(&mut ui, Key::Enter, Modifiers::NONE);
+    assert_eq!(shown(&ui), (221.0, false));
     // The user did, by the keys and by the pointer.
     for by_keys in [true, false] {
         if by_keys {
@@ -474,4 +507,59 @@ fn three_panes_have_two_dividers() {
     assert_eq!(at(&ui, first), (197.0, 7.0));
     drag(&mut ui, 202.0, 402.0);
     assert_eq!(at(&ui, second), (398.0, 7.0));
+}
+
+#[test]
+fn a_native_split_view_gets_a_fixed_pane_with_its_size_as_both_limits() {
+    for native in [true, false] {
+        let width = signal(220.0);
+        let content = move || {
+            let split = move || {
+                let sidebar = Pane::new(Text::new("first")).size(width.get());
+                SplitView::new()
+                    .pane(sidebar.limits(150.0, 400.0).collapsible())
+                    .pane(Pane::new(Text::new("second").test_id("second")).limits(200.0, 900.0))
+                    .collapse_below(400.0)
+                    .dividers(SplitDividers::Fixed)
+                    .into()
+            };
+            Dyn::new(split).into()
+        };
+        let mut caps = headless_capabilities();
+        caps.split_views = native;
+        let window = Window::new("Split", content).size(800.0, 500.0);
+        let mut ui = HeadlessUi::with_capabilities(App::new().window(window), caps);
+        let second = |ui: &HeadlessUi| ui.absolute_frame(ui.find_by_test_id("second").unwrap()).x;
+        for (window, size, x) in [
+            (800.0, 220.0, 221.0),
+            (410.0, 220.0, 221.0),
+            (390.0, 220.0, 0.0),
+            (900.0, 220.0, 221.0),
+            (900.0, 300.0, 301.0),
+        ] {
+            ui.resize(WINDOW, window, 500.0);
+            width.set(size);
+            ui.flush();
+            assert_eq!(second(&ui), x, "native {native}, {window} wide");
+            let split = ui
+                .widgets
+                .values()
+                .find(|w| w.kind == WidgetKind::SplitView);
+            assert_eq!(split.is_some(), native);
+            if let Some(split) = split {
+                let pane = split.chrome.split_panes[0];
+                assert_eq!((pane.min, pane.max, pane.collapsible), (size, size, false));
+                assert_eq!(split.chrome.split_panes[1].max, 900.0);
+            }
+            if native {
+                let all = ui.widgets.iter();
+                let mut all = all.filter(|(_, w)| w.kind == WidgetKind::SplitView);
+                let id = *all.next().unwrap().0;
+                for to in [20.0, 250.0] {
+                    let _ = ui.drag_divider(id, 0, to);
+                    assert_eq!(second(&ui), x, "{window} wide, dragged to {to}");
+                }
+            }
+        }
+    }
 }

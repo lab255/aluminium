@@ -702,6 +702,7 @@ pub fn scenarios() -> Vec<Scenario> {
         split_view(),
         split_view_keys(),
         split_view_beside(),
+        split_view_fixed(),
         web_view(),
         web_download(),
         web_download_limit(),
@@ -3123,20 +3124,49 @@ fn split_view_keys() -> Scenario {
     .expect_focused("In the content", true)
 }
 
+/// `SplitDividers::Fixed` on a `NavigationSplit`: the sidebar still goes in a narrow
+/// window, Show Sidebar shows it over the content, and it is back in a wide one.
+fn split_view_fixed() -> Scenario {
+    use aluminium_core::components::shell::NavigationSplit;
+    Scenario::new("split-view-fixed", || {
+        App::new().window(
+            Window::new("Fixed", || {
+                NavigationSplit::new(|| Text::new("the sidebar"), || Text::new("the content"))
+                    .dividers(aluminium_core::SplitDividers::Fixed)
+                    .into()
+            })
+            .size(800.0, 400.0),
+        )
+    })
+    .expect_shown("the sidebar")
+    .resize(900.0, 400.0)
+    .expect_shown("the sidebar")
+    .resize(500.0, 400.0)
+    .expect_hidden_text("the sidebar")
+    .click(Locator::Label("Show Sidebar".into()))
+    .expect_shown("the sidebar")
+    .resize(900.0, 400.0)
+    .expect_shown("the sidebar")
+}
+
 /// What touches a split view's divider loses no more than three points to it.
 fn split_view_beside() -> Scenario {
     let primary = PointerPress::new(PointerButton::Primary);
     Scenario::new("split-view-beside", || {
         App::new().window(
             Window::new("Beside", || {
-                let clicks = signal(0);
+                let presses = signal(0);
                 let row = Surface::new()
                     .height(40.0)
                     .background(Rgba::rgb(220, 220, 220))
-                    .on_click(move || clicks.update(|n| *n += 1));
+                    .on_pointer_events(PointerMask::PRESS, move |e| {
+                        if e.phase == PointerPhase::Down {
+                            presses.update(|n| *n += 1);
+                        }
+                    });
                 let sidebar = Column::new()
                     .child(row)
-                    .child(Text::dynamic(move || format!("clicks {}", clicks.get())));
+                    .child(Text::dynamic(move || format!("presses {}", presses.get())));
                 SplitView::new()
                     .pane(Pane::new(sidebar).size(200.0).limits(150.0, 400.0))
                     .pane(Pane::new(Text::new("content")).limits(200.0, f32::INFINITY))
@@ -3148,7 +3178,7 @@ fn split_view_beside() -> Scenario {
     })
     .pointer_down(196.0, 20.0, primary)
     .pointer_up(196.0, 20.0, primary)
-    .expect_shown("clicks 1")
+    .expect_shown("presses 1")
 }
 
 /// `Url`, `NavigationRequested`, `DecideNavigation`, `WebViewNavigated`,
