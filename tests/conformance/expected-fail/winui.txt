@@ -9,7 +9,6 @@
 # Remove an entry in the PR that makes the scenario pass.
 
 # Kinds and inputs that are not there yet, or never.
-split-view: step 0 missing-hook drag_split_divider — `split_views` is not declared, as on Win32: the core composes the split view from widgets and there is no native divider to drag (owner WS-5)
 reopen: step 0 missing-hook simulate_reopen — the shell declares `reopen` off, as on Win32: Windows has no Dock icon to click (owner WS-5)
 web-download: step 1 expectation — WebView2 still handles downloads itself and cannot convert a navigation to a download (owner HOST-10)
 web-download-limit: step 1 expectation — WebView2 still handles downloads itself and cannot convert a navigation to a download (owner HOST-10)

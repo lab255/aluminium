@@ -700,6 +700,8 @@ pub fn scenarios() -> Vec<Scenario> {
         icons(),
         surface_roles(),
         split_view(),
+        split_view_keys(),
+        split_view_beside(),
         web_view(),
         web_download(),
         web_download_limit(),
@@ -3060,6 +3062,93 @@ fn split_view() -> Scenario {
     })
     .drag_split_divider(Locator::test_id("split"), 0, 260.0)
     .expect_shown("sidebar Some(260.0)")
+}
+
+/// A split view's divider by the keys and by assistive technology: Tab reaches it
+/// between the panes, the arrows, Home and End move it, and Return collapses the
+/// pane and shows it again, with the focus where it was.
+fn split_view_keys() -> Scenario {
+    let divider = || Locator::test_id("split-divider-0");
+    Scenario::new("split-view-keys", || {
+        App::new().window(
+            Window::new("Split keys", || {
+                let told = signal(String::from("nothing"));
+                let content = Column::new()
+                    .child(Button::new("In the content"))
+                    .child(Text::dynamic(move || told.get()).test_id("told"));
+                SplitView::new()
+                    .pane(
+                        Pane::new(Button::new("In the sidebar"))
+                            .label("Sidebar")
+                            .size(200.0)
+                            .limits(150.0, 400.0)
+                            .collapsible(),
+                    )
+                    .pane(Pane::new(content).limits(200.0, f32::INFINITY))
+                    .on_change(move |change| {
+                        told.set(match change.collapsed[0] {
+                            true => "collapsed".to_string(),
+                            false => format!("{} wide", change.sizes[0]),
+                        })
+                    })
+                    .test_id("split")
+                    .into()
+            })
+            .size(800.0, 400.0),
+        )
+    })
+    .with_capabilities(|c| c.split_views = false)
+    .focus("In the sidebar")
+    .key(Key::Tab)
+    .expect_focused(divider(), true)
+    .key(Key::ArrowRight)
+    .expect_text(Locator::test_id("told"), "210 wide")
+    .key_with(Key::ArrowLeft, Modifiers::SHIFT)
+    .expect_text(Locator::test_id("told"), "209 wide")
+    .a11y("at 209 points")
+    .key(Key::End)
+    .expect_text(Locator::test_id("told"), "400 wide")
+    .key(Key::Home)
+    .expect_text(Locator::test_id("told"), "150 wide")
+    .key(Key::Enter)
+    .expect_text(Locator::test_id("told"), "collapsed")
+    .expect_focused(divider(), true)
+    .a11y("collapsed")
+    .key(Key::Enter)
+    .expect_text(Locator::test_id("told"), "150 wide")
+    .expect_focused(divider(), true)
+    .adjust_accessibility(divider(), 222.0)
+    .expect_text(Locator::test_id("told"), "222 wide")
+    .key(Key::Tab)
+    .expect_focused("In the content", true)
+}
+
+/// What touches a split view's divider loses no more than three points to it.
+fn split_view_beside() -> Scenario {
+    let primary = PointerPress::new(PointerButton::Primary);
+    Scenario::new("split-view-beside", || {
+        App::new().window(
+            Window::new("Beside", || {
+                let clicks = signal(0);
+                let row = Surface::new()
+                    .height(40.0)
+                    .background(Rgba::rgb(220, 220, 220))
+                    .on_click(move || clicks.update(|n| *n += 1));
+                let sidebar = Column::new()
+                    .child(row)
+                    .child(Text::dynamic(move || format!("clicks {}", clicks.get())));
+                SplitView::new()
+                    .pane(Pane::new(sidebar).size(200.0).limits(150.0, 400.0))
+                    .pane(Pane::new(Text::new("content")).limits(200.0, f32::INFINITY))
+                    .test_id("split")
+                    .into()
+            })
+            .size(600.0, 300.0),
+        )
+    })
+    .pointer_down(196.0, 20.0, primary)
+    .pointer_up(196.0, 20.0, primary)
+    .expect_shown("clicks 1")
 }
 
 /// `Url`, `NavigationRequested`, `DecideNavigation`, `WebViewNavigated`,

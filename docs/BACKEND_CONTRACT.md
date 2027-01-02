@@ -3887,16 +3887,17 @@ Without `shape_gradients` the core sends a `Fill` of the middle colour
 in its place, so a backend never sees the prop.
 
 `Prop::AccessibilityRange(Option<Box<AccessibilityRange>>)` on a `Surface`
-with a `Slider`, `SpinButton` or `Separator` role gives assistive technology
-its value, limits, step and spoken text, and makes it adjustable. A client that sets or steps one sends
+with a `Slider` or `SpinButton` role gives assistive technology its value,
+limits, step and spoken text, and makes it adjustable. A client that sets or steps one sends
 `Event::AccessibilityAdjusted { id, value }`; stepping adds or subtracts
 `step`, and the core clamps. The backend changes nothing itself: the value
 read back is the app's next `AccessibilityRange`.
 
 * A disabled surface, and one behind a blocking alert, refuses: no event.
-* A `Separator` with it is the divider of a split view that the core composes.
-  UI Automation has it as a `Thumb`, AppKit as a splitter and AT-SPI as a
-  separator, each with the value; without it, the plain line it is today.
+* Where the backend has no `split_views`, also on a surface with the
+  `Separator` role: the divider of a split view that the core composes. UI
+  Automation has one with a range as a `Thumb` with `RangeValue`, as W3C maps a
+  separator that takes the focus; without one it is a `Separator`.
 * The words are the value's description, never its name or its help:
   AppKit's `accessibilityValueDescription`, UIA's `Value` pattern (there
   only when there are words), the AT-SPI value text.

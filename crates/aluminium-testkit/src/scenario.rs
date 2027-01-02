@@ -33,7 +33,7 @@ use aluminium_core::inspect::{
     CellsSnapshot, FrameTime, NativeAction, PresentedFrame, TableRowSnapshot,
     TableSelectionSnapshot, WidgetSnapshot,
 };
-use aluminium_core::protocol::{StatusItemId, ToolbarItemId};
+use aluminium_core::protocol::{StatusItemId, ToolbarItemId, SPLIT_DIVIDER_THICKNESS};
 use aluminium_core::theme::ReturnKey;
 use aluminium_core::{
     AccessibilityAction, App, Appearance, Environment, Key, Modifiers, PointerButton, Rect,
@@ -2486,6 +2486,68 @@ fn native_only(locator: &Locator, tree: &Tree, step: &str) -> Result<WidgetId, S
     })
 }
 
+/// Drag divider `divider` of the split view at `locator` to `position`: the
+/// platform's own by its driver, or, where the core made the split view, its
+/// surface `<split>-divider-<n>` with the pointer, as a user does.
+fn drag_divider<T: ScenarioTarget + ?Sized>(
+    target: &mut T,
+    locator: &Locator,
+    divider: usize,
+    position: f32,
+) -> Result<(), String> {
+    let tree = target.tree();
+    let surface = |n: usize| {
+        let Locator::TestId(split) = locator else {
+            return None;
+        };
+        Locator::test_id(format!("{split}-divider-{n}"))
+            .resolve(&tree)
+            .ok()
+    };
+    let Some(id) = surface(divider) else {
+        let id = native_only(locator, &tree, "DragSplitDivider")?;
+        return target.input(&Input::DragSplitDivider {
+            id,
+            divider,
+            position,
+        });
+    };
+    // Where it is now: the panes before it, as wide as their dividers say, and the
+    // lines between them.
+    let mut now = 0.0;
+    for n in 0..=divider {
+        let range = surface(n).and_then(|id| target.reference(id)?.wave6.range.as_ref());
+        let size = range.ok_or_else(|| format!("divider {n} of {locator} has no value"))?;
+        let line = n < divider && size.value > 0.0;
+        now += size.value as f32 + if line { SPLIT_DIVIDER_THICKNESS } else { 0.0 };
+    }
+    let (window, at) = target.window_frame(id)?;
+    let (from, y) = (
+        at.x + (at.width / 2.0).floor(),
+        at.y + (at.height / 2.0).floor(),
+    );
+    let to = from + position - now;
+    let press = PointerPress::new(aluminium_core::PointerButton::Primary);
+    target.input(&Input::PointerDown {
+        window,
+        x: from,
+        y,
+        press,
+    })?;
+    target.input(&Input::PointerMove {
+        window,
+        x: to,
+        y,
+        modifiers: Modifiers::NONE,
+    })?;
+    target.input(&Input::PointerUp {
+        window,
+        x: to,
+        y,
+        press,
+    })
+}
+
 /// `SetDate` or `SetColor` on the picker at `locator`: on the platform's own
 /// control where the backend has one, else as the user does it in the drawn
 /// picker, whose parts have the test ids `<picker>.<part>`. So one scenario
@@ -3146,13 +3208,7 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 target: locator,
                 divider,
                 position,
-            } => native_only(locator, &target.tree(), "DragSplitDivider").and_then(|id| {
-                target.input(&Input::DragSplitDivider {
-                    id,
-                    divider: *divider,
-                    position: *position,
-                })
-            }),
+            } => drag_divider(target, locator, *divider, *position),
             Step::SimulateReopen => target.input(&Input::SimulateReopen),
             Step::SimulateQuitRequest => target.input(&Input::SimulateQuitRequest),
             Step::WebNavigate {
