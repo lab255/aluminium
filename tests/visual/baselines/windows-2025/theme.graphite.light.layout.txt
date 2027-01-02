@@ -27,7 +27,7 @@ window 1 "Kit Playground" 1028x661
     Label #25 "Name" [40,170 0x0] hidden
     Label #26 "Name" [40,192 38x19]
     Surface #27 [183,186 135x32]
-      TextInput #28 "Graphite" [8,1 119x29]
+      TextInput #28 "Graphite" [8,0 119x32]
     Label #29 "Colour" [24,266 310x19]
     Surface #30 [24,24 0x0] hidden
     Surface #31 [24,291 310x68]
@@ -35,7 +35,7 @@ window 1 "Kit Playground" 1028x661
     Label #33 "Accent" [40,293 0x0] hidden
     Label #34 "Accent" [40,315 43x19]
     Surface #35 [183,309 135x32]
-      TextInput #36 "#1F9E8F" [8,1 119x29]
+      TextInput #36 "#1F9E8F" [8,0 119x32]
     Shape #37 [40,293 0x0] hidden
     Label #38 "" [40,293 0x0] hidden
     Shape #39 [24,24 0x0] hidden
@@ -76,7 +76,7 @@ window 1 "Kit Playground" 1028x661
     Label #74 "Danger" [40,585 0x0] hidden
     Label #75 "Danger" [40,607 47x19]
     Surface #76 [183,601 135x32]
-      TextInput #77 "" [8,1 119x29]
+      TextInput #77 "" [8,0 119x32]
     Shape #78 [40,585 0x0] hidden
     Label #79 "" [40,585 0x0] hidden
     Shape #80 [24,24 0x0] hidden
@@ -87,7 +87,7 @@ window 1 "Kit Playground" 1028x661
     Label #85 "Warning" [40,657 0x0] hidden
     Label #86 "Warning" [40,679 53x19]
     Surface #87 [183,673 135x32]
-      TextInput #88 "" [8,1 119x29]
+      TextInput #88 "" [8,0 119x32]
     Shape #89 [40,657 0x0] hidden
     Label #90 "" [40,657 0x0] hidden
     Shape #91 [24,24 0x0] hidden
@@ -98,7 +98,7 @@ window 1 "Kit Playground" 1028x661
     Label #96 "Success" [40,729 0x0] hidden
     Label #97 "Success" [40,751 48x19]
     Surface #98 [183,745 135x32]
-      TextInput #99 "" [8,1 119x29]
+      TextInput #99 "" [8,0 119x32]
     Shape #100 [40,729 0x0] hidden
     Label #101 "" [40,729 0x0] hidden
     Shape #102 [24,24 0x0] hidden
@@ -109,7 +109,7 @@ window 1 "Kit Playground" 1028x661
     Label #107 "Info" [40,801 0x0] hidden
     Label #108 "Info" [40,823 26x19]
     Surface #109 [183,817 135x32]
-      TextInput #110 "" [8,1 119x29]
+      TextInput #110 "" [8,0 119x32]
     Shape #111 [40,801 0x0] hidden
     Label #112 "" [40,801 0x0] hidden
     Shape #113 [24,24 0x0] hidden
@@ -271,7 +271,7 @@ window 1 "Kit Playground" 1028x661
     Label #269 "Ring colour" [40,2190 0x0] hidden
     Label #270 "Ring colour" [40,2212 71x19]
     Surface #271 [183,2206 135x32]
-      TextInput #272 "" [8,1 119x29]
+      TextInput #272 "" [8,0 119x32]
     Shape #273 [40,2190 0x0] hidden
     Label #274 "" [40,2190 0x0] hidden
     Shape #275 [24,24 0x0] hidden
@@ -333,7 +333,7 @@ window 1 "Kit Playground" 1028x661
     Label #331 "Name" [16,75 0x0] hidden
     Label #332 "Name" [16,97 38x19]
     Surface #333 [162,91 137x32]
-      TextInput #334 "Ada" [8,1 121x29]
+      TextInput #334 "Ada" [8,0 121x32]
     Divider #335 [0,141 0x0] hidden
     Surface #336 [0,145 315x68]
     Label #337 "Size" [0,73 0x0] hidden
@@ -352,7 +352,7 @@ window 1 "Kit Playground" 1028x661
         Surface #350 [24,4 12x12]
     Surface #351 [0,315 179x32]
       Shape #352 [8,9 14x14]
-      TextInput #353 "" [30,1 141x29]
+      TextInput #353 "" [30,0 141x32]
       Surface #354 [8,0 0x0] hidden
         Shape #355 [0,0 0x0] hidden
     Surface #356 [187,315 66x32]

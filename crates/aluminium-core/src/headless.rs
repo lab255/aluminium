@@ -2625,25 +2625,10 @@ impl HeadlessUi {
             in_order.drain(..at);
         }
         in_order.retain(|id| self.row_in_view(*id));
-        // Role surfaces (a popover's scrim, a themed default or cancel
-        // button): visible, enabled and clickable ones only, the topmost
-        // (last in document order) first.
-        let role_surfaces: Vec<WidgetId> = in_order
-            .iter()
-            .rev()
-            .copied()
-            .filter(|id| {
-                let w = &self.widgets[id];
-                w.kind == WidgetKind::Surface
-                    && w.clickable
-                    && w.enabled
-                    && w.button_role != ButtonRole::Normal
-                    && !self.is_hidden(*id)
-            })
-            .collect();
-        let equivalents: Vec<WidgetId> = in_order
-            .iter()
-            .copied()
+        // Buttons and clickable surfaces (a themed button, a popover's
+        // scrim), in document order.
+        let buttons: Vec<WidgetId> = in_order
+            .into_iter()
             .filter(|id| {
                 let w = &self.widgets[id];
                 w.enabled
@@ -2652,17 +2637,8 @@ impl HeadlessUi {
                         || (w.kind == WidgetKind::Surface && w.clickable))
             })
             .collect();
-        let buttons: Vec<WidgetId> = in_order
-            .into_iter()
-            .filter(|id| {
-                let w = &self.widgets[id];
-                w.kind == WidgetKind::Button && w.enabled && !self.is_hidden(*id)
-            })
-            .collect();
         let shortcut = Shortcut::new(key, modifiers);
-        // Buttons and clickable surfaces (themed buttons,
-        // `surface_key_equivalents`), in document order.
-        let by_equivalent = equivalents
+        let by_equivalent = buttons
             .iter()
             .copied()
             .find(|id| self.widgets[id].key_equivalent == Some(shortcut));
@@ -2672,11 +2648,17 @@ impl HeadlessUi {
                 (Key::Escape, true) => ButtonRole::Cancel,
                 _ => return None,
             };
-            role_surfaces
+            // What is no button to a user (a popover's scrim) comes first, the
+            // topmost of them (last in document order); then the first button.
+            let mut with_role = buttons
                 .iter()
-                .chain(&buttons)
                 .copied()
-                .find(|id| self.widgets[id].button_role == role)
+                .filter(|id| self.widgets[id].button_role == role);
+            let unseen = with_role.clone().rev().find(|id| {
+                let w = &self.widgets[id];
+                w.kind == WidgetKind::Surface && w.a11y_hidden
+            });
+            unseen.or_else(|| with_role.next())
         };
         if let Some(hit) = by_equivalent {
             self.event(Event::Clicked { id: hit });

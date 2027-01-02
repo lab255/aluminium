@@ -1,0 +1,22 @@
+# What Win32 is known to fail with the common controls, which an app gets that
+# asks for them (`ControlStyle::Native`): conformance scenarios, one per line:
+#   <scenario>: step <n> <kind> — <reason> (owner WS-<n>[, WS-<m>...])
+# and the native visual scenes it cannot capture yet, in the same form:
+#   visual/<scene>: step <n> <kind> — <reason> (owner WS-<n>)
+# (<scene> with or without its .light/.dark; without, it covers both).
+# <n> is the failing step's index (from 0, as failure messages print it)
+# and <kind> the failure: missing-hook <hook>, missing-readback <field>,
+# mismatch <subject>.<field>[,...] (the subject #<widget id> or
+# window<id>), expectation, a11y-mismatch <fingerprint> (of the exact
+# differences, quoted in the reason) or refused.
+# Only that exact failure is accepted; anything else, a pass, or a process
+# failure (crash, panic, hang) fails CI. See tests/conformance/README.md.
+# Remove an entry in the PR that makes the scenario pass.
+#
+control-sizes: step 0 mismatch #1.control_size — Win32 common controls have one size, so a Small button stays Regular (Capabilities report it) (owner WS-5)
+selectable: step 0 mismatch #1.selectable — a Win32 static label cannot select its text, so Selectable stays false (Capabilities report it) (owner WS-5)
+visual-props: step 3 mismatch #1.opacity — the conformance runner's executable declares no Windows 8 manifest, so Win32 has no layered child windows and a surface's opacity stays 1 (Capabilities report surface_opacity false there; an app built from the templates has the manifest) (owner WS-7)
+split-view: step 0 missing-hook drag_split_divider — Win32 does not declare `split_views`, so the core composes the split view from widgets and there is no native divider to drag (owner WS-5)
+reopen: step 0 missing-hook simulate_reopen — Win32 declares `reopen` off: Windows has no Dock icon to click, and a second launch is a separate process the backend does not hand over (owner WS-5)
+web-download: step 1 expectation — WebView2 still handles downloads itself and cannot convert a navigation to a download (owner HOST-10)
+web-download-limit: step 1 expectation — WebView2 still handles downloads itself and cannot convert a navigation to a download (owner HOST-10)

@@ -575,7 +575,12 @@ so the two can be compared.
   native table has the platform's.
 * **Focus order** is sibling (document) order: Tab moves to the next
   focusable widget in a depth-first walk of the native tree, Shift-Tab to the
-  previous. AppKit must rebuild the key-view loop from sibling order; Win32
+  previous. On Windows only the controls of one row of a table are stops,
+  which is the row with the focus or else the lead row; without a lead row in
+  view, those of all rows in view, in the order of the rows, whichever was
+  built first (Win32: `table_rules::tab_rows`). No control may be lost by it:
+  those of a disabled row, which the arrow keys pass by, come with the row
+  before it. AppKit must rebuild the key-view loop from sibling order; Win32
   uses `WS_TABSTOP` and `IsDialogMessage` (or equivalent) over z-order; GTK
   follows child order.
 * **Tab in a text area** leaves it, though the platforms' own multi-line
@@ -726,9 +731,12 @@ consumes it ends dispatch. "Plain" means no modifiers.
    With `surface_button_roles`, a clickable Surface may carry
    `ButtonRole::Default` or `ButtonRole::Cancel` too; it counts only while
    visible and enabled (`Enabled(false)` takes it out, as for a button).
-   Such surfaces come first, topmost (last in document order) first, then
-   buttons in document order. The core gives a popover's scrim the Cancel
-   role, so Escape dismisses the popover from any control in it, once, and
+   Of several with the role the **first in document order** has the key,
+   drawn on a surface or native alike, as of several `Default` buttons of an
+   alert. Before all of them comes a surface that is no button to a user:
+   one with the role and `AccessibilityHidden(true)`, the topmost (last in
+   document order) of several first. The core gives a popover's scrim that
+   and the Cancel role, so Escape dismisses the popover from any control in it, once, and
    does not also reach the window's Cancel button. Themed buttons
    (`Theme::aluminium`, `ControlStyle::Themed`) are surfaces that carry
    their button's role (`Surface::button_role`), so a themed default
