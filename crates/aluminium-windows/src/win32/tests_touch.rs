@@ -373,7 +373,8 @@ fn a_scroll_indicator_keeps_the_finger_after_a_pull() {
         if pulled {
             let from = middle(body);
             pull(&mut driver, from, (0, -90));
-            assert!(offset(&driver, table) >= 30.0);
+            let to = offset(&driver, table);
+            assert!(to >= 30.0, "{to}");
             driver.scroll_table(table, 0).unwrap();
         }
         let r = screen_rect(body);
