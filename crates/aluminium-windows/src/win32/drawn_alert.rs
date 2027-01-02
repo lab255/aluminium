@@ -529,6 +529,7 @@ pub(super) fn open(
             SendMessageW(check, BM_SETCHECK, Some(WPARAM(1)), Some(LPARAM(0)));
         }
     }
+    super::cues::hand_on(owner, popup);
     place(shared, popup, true);
     if blocking {
         if alert.behavior == AlertBehavior::BlockApp {
@@ -1818,6 +1819,10 @@ fn close(shared: &Rc<Shared>, popup: HWND, answer: Option<(Option<usize>, bool)>
             let _ = EnableWindow(drawn.owner, drawn.owner_was_enabled);
         }
         if IsWindow(Some(popup)).as_bool() {
+            if IsWindow(Some(drawn.owner)).as_bool() {
+                super::cues::hand_on(popup, drawn.owner);
+            }
+            super::cues::closed();
             let _ = DestroyWindow(popup);
         }
     }

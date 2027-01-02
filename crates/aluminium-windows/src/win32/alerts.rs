@@ -154,6 +154,10 @@ pub(super) fn supported() -> bool {
 
 /// Queue a `ShowAlert` and ask the loop to open it.
 pub(super) fn request(shared: &Shared, alert: PendingAlert) {
+    let over = alert
+        .window
+        .filter(|_| alert.behavior != AlertBehavior::BlockApp);
+    super::cues::surface_asked(shared, over);
     match alert.behavior {
         AlertBehavior::NonBlocking => {}
         AlertBehavior::BlockApp => super::modals::dialog_asked(shared, None),

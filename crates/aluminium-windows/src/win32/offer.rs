@@ -105,7 +105,7 @@ pub(super) fn offer(
                 .shell
                 .deliver_now(Event::KeyDown { id, key, modifiers });
             if shared.core.key_consumed() {
-                super::cues::show(root);
+                super::cues::used(root);
             }
             // A key the surface's handler consumed goes no further: not a
             // click, key equivalent or button role.

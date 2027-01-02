@@ -469,6 +469,9 @@ pub(super) fn open(shared: &Rc<Shared>, request: Request) {
     let Some(look) = look else {
         return report(shared, purpose, End::Dismissed);
     };
+    if keyboard {
+        super::cues::show(owner);
+    }
     let (work, dpi) = room(shared, &purpose, owner, anchor);
     let font = make_font(&shared.kit, &look.menu.font, dpi);
     let mut pointer = POINT::default();
@@ -816,6 +819,7 @@ pub(super) fn close(shared: &Rc<Shared>, end: End) {
     }
     drop(levels);
     drop(_hook);
+    super::cues::closed();
     if let Some(borrowed) = borrowed {
         give_back(shared, owner, borrowed);
     }
@@ -1035,6 +1039,17 @@ pub(super) fn page_focused(shared: &Rc<Shared>) {
 /// A press that came by no message of this thread's, and was not on the menu.
 pub(super) fn pressed_outside(shared: &Shared) {
     end_soon(shared, End::Dismissed);
+}
+
+/// The window that `hwnd`, a popup of the open menu, belongs to, or `hwnd`.
+pub(super) fn owner_or(shared: &Shared, hwnd: HWND) -> HWND {
+    let menus = shared.drawn_menus.try_borrow();
+    let owner = menus.ok().and_then(|menus| {
+        let open = menus.open.as_ref()?;
+        let its = open.levels.iter().any(|l| l.popup.0 == hwnd);
+        its.then_some(open.owner)
+    });
+    owner.unwrap_or(hwnd)
 }
 
 /// Whether `hwnd` is a popup of an open menu.
@@ -1423,6 +1438,9 @@ fn typed(shared: &Rc<Shared>, c: char) {
         highlight(shared, level, Some(row), true);
         if only {
             press_highlighted(shared, false);
+        } else if let Some(popup) = popup_at(shared, 0) {
+            // It moved, as by an arrow (`cues.rs`).
+            super::cues::show(owner_or(shared, popup));
         }
     }
 }

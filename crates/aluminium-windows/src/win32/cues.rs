@@ -1,25 +1,34 @@
-//! When the focus visual shows: while the keyboard is used, as WinUI's
-//! does, not after a click.
+//! When the focus visual shows: "The ring follows what was used last" in
+//! `docs/BACKEND_CONTRACT.md`.
 //!
 //! Windows keeps this per window (`UISF_HIDEFOCUS`), and everything drawn
 //! here asks for it (`window::focus_cues_shown`). The dialog manager only
 //! ever turns it on, and only for the keys it moves the focus with itself;
 //! [`follow`] turns it off at a press of the pointer, and on for the keys
-//! that move the focus or a selection wherever they are taken. The others
-//! do so here and there: [`KeyPress`] turns it on for one that moved the
-//! focus (Escape out of a search, F4 into a calendar), `keyboard.rs` for
-//! one that a focused surface or a drop-down takes (a letter selects a
-//! row). A table keeps its own state (`table/input.rs`).
+//! that move the focus or a selection wherever they are taken, an open menu
+//! among them. [`KeyPress`] looks at what any other key did: one that moved
+//! the focus (F4 into a calendar), or opened a surface, turns it on; one that
+//! closed the surface it was pressed in leaves it as it was. What opens later
+//! than its key does is asked about with that key ([`surface_asked`]), or
+//! says itself that the keyboard opened it (`drawn_menu.rs`).
+//! `keyboard.rs` turns it on for a key that a focused surface or a drop-down
+//! takes (a letter selects a row).
+
+use std::cell::Cell;
 
 use windows::Win32::Foundation::{HWND, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, VIRTUAL_KEY, VK_DOWN, VK_END, VK_F6, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT,
-    VK_TAB, VK_UP,
+    GetFocus, VIRTUAL_KEY, VK_DOWN, VK_END, VK_ESCAPE, VK_F6, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR,
+    VK_RIGHT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, SendMessageW, GA_ROOT, MSG, WM_CHANGEUISTATE, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST,
 };
 
+use aluminium_core::protocol::WindowId;
+use aluminium_core::SurfaceCounts;
+
+use super::state::Shared;
 use super::window::focus_cues_shown;
 use super::window::is_pointer_press;
 
@@ -27,9 +36,24 @@ const UIS_SET: usize = 1;
 const UIS_CLEAR: usize = 2;
 const UISF_HIDEFOCUS: usize = 0x1;
 
-/// Show or hide the focus visual of the window `msg` is for, if it is a
-/// press of the pointer or a key that moves the focus.
-pub(super) fn follow(msg: &MSG) {
+thread_local! {
+    /// The key being delivered, if one is.
+    static KEY: Cell<Option<Did>> = const { Cell::new(None) };
+}
+
+/// What a key did that neither the focus nor the core tells.
+#[derive(Clone, Copy, Default)]
+struct Did {
+    /// A focused surface took it.
+    used: bool,
+    /// It closed an alert or a menu.
+    closed: bool,
+}
+
+/// Show or hide the focus visual of `window`, which `msg` is for, if it is a
+/// press of the pointer or a key that moves the focus. An open menu's are
+/// those of the window it belongs to.
+pub(super) fn follow(window: HWND, msg: &MSG) {
     let shown = if is_pointer_press(msg.message) {
         false
     } else if msg.message == WM_KEYDOWN && moves_focus(VIRTUAL_KEY(msg.wParam.0 as u16)) {
@@ -37,7 +61,7 @@ pub(super) fn follow(msg: &MSG) {
     } else {
         return;
     };
-    set(msg.hwnd, shown);
+    set(window, shown);
 }
 
 /// Show the focus visual of `hwnd`'s window: a key was used there.
@@ -45,28 +69,86 @@ pub(super) fn show(hwnd: HWND) {
     set(hwnd, true);
 }
 
-/// Held while a key's message is delivered: when it goes and the focus has
-/// moved, the focus visual shows where it is now.
-pub(super) struct KeyPress {
-    focus: HWND,
+/// A focused surface in `hwnd`'s window took the key being delivered.
+pub(super) fn used(hwnd: HWND) {
+    if !note(|did| did.used = true) {
+        show(hwnd);
+    }
 }
 
-impl KeyPress {
-    pub(super) fn enter(msg: &MSG) -> Option<Self> {
+/// An alert or a menu closed: the key being delivered, if one is, did it.
+pub(super) fn closed() {
+    note(|did| did.closed = true);
+}
+
+/// Change what is known of the key being delivered. False if none is.
+fn note(change: impl FnOnce(&mut Did)) -> bool {
+    let did = KEY.get();
+    if let Some(mut did) = did {
+        change(&mut did);
+        KEY.set(Some(did));
+    }
+    did.is_some()
+}
+
+/// The app asks for an alert or a file dialog over `window` (`None`: over all
+/// of them), which comes once the queue is empty. If a key made it ask, that
+/// key opens it.
+pub(super) fn surface_asked(shared: &Shared, window: Option<WindowId>) {
+    if KEY.get().is_none() {
+        return;
+    }
+    let over: Vec<HWND> = {
+        let st = shared.state.borrow();
+        let its = |id: &u32| window.is_none_or(|w| w.0 == *id);
+        let windows = st.windows.iter().filter(|(id, _)| its(id));
+        windows.map(|(_, w)| w.hwnd).collect()
+    };
+    over.into_iter().for_each(show);
+}
+
+/// `to` has the keyboard after `from`, an alert and its window: what was used
+/// last in the one is what was for the other.
+pub(super) fn hand_on(from: HWND, to: HWND) {
+    set(to, focus_cues_shown(from));
+}
+
+/// Held while a key's message is delivered: when it goes, what the key did
+/// decides whether the focus visual shows where the focus is now.
+pub(super) struct KeyPress<'a> {
+    shared: &'a Shared,
+    focus: HWND,
+    surfaces: SurfaceCounts,
+    escape: bool,
+    outer: Option<Did>,
+}
+
+impl<'a> KeyPress<'a> {
+    pub(super) fn enter(shared: &'a Shared, msg: &MSG) -> Option<Self> {
         (WM_KEYFIRST..=WM_KEYLAST)
             .contains(&msg.message)
-            // SAFETY: a plain query.
             .then(|| KeyPress {
+                shared,
+                // SAFETY: a plain query.
                 focus: unsafe { GetFocus() },
+                surfaces: shared.core.surface_counts(),
+                escape: VIRTUAL_KEY(msg.wParam.0 as u16) == VK_ESCAPE,
+                outer: KEY.replace(Some(Did::default())),
             })
     }
 }
 
-impl Drop for KeyPress {
+impl Drop for KeyPress<'_> {
     fn drop(&mut self) {
+        let did = KEY.replace(self.outer).unwrap_or_default();
         // SAFETY: a plain query.
         let focus = unsafe { GetFocus() };
-        if focus != self.focus {
+        let surfaces = self.shared.core.surface_counts();
+        let opened = surfaces.opened != self.surfaces.opened;
+        let closed = did.closed || surfaces.closed != self.surfaces.closed;
+        let moved = did.used || focus != self.focus;
+        // Escape only ever closes (a search field, too).
+        if opened || (moved && !closed && !self.escape) {
             show(focus);
         }
     }

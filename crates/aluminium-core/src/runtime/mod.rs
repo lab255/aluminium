@@ -34,7 +34,7 @@ pub mod tree;
 #[path = "../handle.rs"]
 pub mod handle;
 
-pub use focus_ring::RingPlace;
+pub use focus_ring::{RingPlace, SurfaceCounts};
 pub use handle::{spawn_local, SetterError, SignalSetter, SpawnError, UiClosed, UiHandle};
 use tree::{AppEvent, NodeId, Tree};
 
