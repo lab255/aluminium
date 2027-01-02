@@ -245,6 +245,42 @@ pub struct A11yCompare {
     pub focus: bool,
 }
 
+impl A11yNode {
+    /// Parse the line of one element, without its content.
+    pub fn parse(line: &str) -> Result<A11yNode, String> {
+        parse_node(&mut Tokens::new(line.trim())).map_err(|why| format!("{why}: {line:?}"))
+    }
+
+    /// Its line, as [`parse`](Self::parse) reads it.
+    pub fn line(&self) -> String {
+        let mut out = String::new();
+        let alone = A11yNode {
+            children: Vec::new(),
+            ..self.clone()
+        };
+        render_node(&alone, 0, &mut out);
+        out
+    }
+
+    /// Whether it is what `role` is on this platform
+    /// ([`PLATFORM_ROLES`]).
+    pub fn is(&self, role: aluminium_core::AccessibilityRole) -> bool {
+        let heard = |role: &str| {
+            let other = PLATFORM_ROLES.iter().find(|(core, _)| *core == role);
+            other.map_or(role, |(_, platform)| platform).to_string()
+        };
+        heard(&self.role) == heard(role.name())
+    }
+
+    /// The bare value, as a number.
+    pub fn number(&self) -> Option<f64> {
+        match self.attrs.get("value")? {
+            AttrValue::Bare(token) => token.parse().ok(),
+            AttrValue::Text(_) => None,
+        }
+    }
+}
+
 impl A11yTree {
     /// Parse the text format (see the [module docs](self)).
     pub fn parse(text: &str) -> Result<A11yTree, String> {

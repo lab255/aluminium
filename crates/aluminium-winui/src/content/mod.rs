@@ -65,8 +65,8 @@ use aluminium_windows::line::{
 
 use self::menu_keys::MenuKeys;
 use crate::bindings::FocusState;
-use crate::kinds::keys;
 use crate::kinds::presses::Presses;
+use crate::kinds::{keys, Across};
 use crate::xaml::host::{pre_translate, Runtime};
 use crate::xaml::local::{around, take_panic};
 use crate::xaml::text::{Measurer, Metrics};
@@ -362,6 +362,13 @@ impl WinUiContent {
         Ok(())
     }
 
+    /// XAML wishes to see `part` of a widget, a field that has the focus or is typed
+    /// in.
+    fn show_by_xaml(&self, id: WidgetId, part: Across) {
+        let (part, moved) = (Some(part), Vec::new());
+        self.report(self.show(Wish { id, part, moved }));
+    }
+
     /// What Tab, which is pressed now, does in the text area with the focus.
     /// `None`: there is none, or its input method has the key.
     fn text_tab(&self, window: WindowId) -> Option<TextTabPress> {
@@ -568,7 +575,8 @@ impl Content for WinUiContent {
         .map_err(error)?;
         for id in show {
             let moved = Vec::new();
-            self.show(Wish { id, moved }).map_err(error)?;
+            let part = None;
+            self.show(Wish { id, part, moved }).map_err(error)?;
         }
         self.shell.strips_on_top(Strips::Bars);
         self.shell.strips_on_top(Strips::Captions);
@@ -915,6 +923,8 @@ impl Content for WinUiContent {
     }
 
     fn focus(&self, widget: WidgetId) -> Focused {
+        // Also where the app answers Tab with it: a table has the keys at its rows.
+        self.tab.set(None);
         let Some(widget) = self.widget(widget) else {
             return Focused::Moved;
         };

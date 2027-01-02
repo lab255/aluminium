@@ -796,6 +796,15 @@ jobs:
             conformance-bin/conformance
           fi
 
+      # The same binary with the common controls, which an app on Win32 gets
+      # only if it asks for them; the step before runs on those the kit draws.
+      - name: Run the conformance scenarios with the native controls (Windows)
+        if: ${{ !cancelled() && runner.os == 'Windows' && needs.plan.outputs.captures != 'true' }}
+        shell: bash
+        env:
+          ALUMINIUM_CONFORMANCE: native-controls
+        run: conformance-bin/conformance
+
       # The headless reference under a driver with production metrics (what
       # the visual snapshots run on) builds what the backend's core builds,
       # with the same ids, for an app with a platform-only widget.

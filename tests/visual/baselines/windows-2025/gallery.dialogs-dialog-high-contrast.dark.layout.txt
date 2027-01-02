@@ -84,7 +84,7 @@ window 1 "Dialogs" 960x640
       Label #396 "Name" [30,79 196x19]
       Label #397 "Name" [30,106 0x0] hidden
       Surface #398 [30,106 196x32]
-        TextInput #399 "" [8,1 180x29] focused
+        TextInput #399 "" [8,0 180x32] focused
       Surface #400 [0,168 256x92]
         Surface #401 [30,30 94x32]
           Label #402 "Create" [26,7 42x19]

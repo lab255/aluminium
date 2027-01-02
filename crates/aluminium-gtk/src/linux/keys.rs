@@ -727,29 +727,6 @@ fn in_order(shared: &Shared, window: WindowId, scope: Option<&Scope>) -> Vec<Wid
     order
 }
 
-/// The visible, enabled buttons of `window` (in `scope` when there is one),
-/// in document order.
-fn buttons(
-    shared: &Shared,
-    window: WindowId,
-    scope: Option<&Scope>,
-) -> Vec<(super::WidgetState, gtk4::Button)> {
-    let order = in_order(shared, window, scope);
-    let state = shared.state.borrow();
-    order
-        .iter()
-        .filter_map(|id| {
-            let entry = state.widgets.get(id)?;
-            let Native::Button { button, .. } = &entry.native else {
-                return None;
-            };
-            button
-                .is_sensitive()
-                .then(|| (entry.state.clone(), button.clone()))
-        })
-        .collect()
-}
-
 /// The push button of widget `id`, when it is visible and enabled.
 fn focused_button(shared: &Shared, id: WidgetId) -> Option<gtk4::Button> {
     let state = shared.state.borrow();
@@ -814,9 +791,9 @@ fn equivalent_target(
 }
 
 /// Step 4: plain Return's `Default` button, plain Escape's `Cancel` one.
-/// Role surfaces (a popover's scrim, a themed default or cancel button)
-/// come first, the topmost (last in document order) first; then native
-/// buttons in document order.
+/// What is no button to a user (a popover's scrim, hidden from assistive
+/// technology) comes first, the topmost (last in document order) first; then
+/// the first button in document order, native or drawn on a surface.
 fn role_target(
     shared: &Shared,
     window: WindowId,
@@ -829,23 +806,24 @@ fn role_target(
         (Key::Escape, true) => ButtonRole::Cancel,
         _ => return None,
     };
-    let surface = {
-        let order = in_order(shared, window, scope);
-        let state = shared.state.borrow();
-        order.into_iter().rev().find(|id| {
-            state
-                .widgets
-                .get(id)
-                .is_some_and(|entry| pressable_surface(entry) && entry.state.button_role == role)
-        })
-    };
-    if let Some(id) = surface {
-        return Some(Target::Surface(id));
-    }
-    buttons(shared, window, scope)
-        .into_iter()
-        .find(|(state, _)| state.button_role == role)
-        .map(|(_, button)| Target::Button(button))
+    let order = in_order(shared, window, scope);
+    let state = shared.state.borrow();
+    let with_role = order.into_iter().filter_map(|id| {
+        let entry = state.widgets.get(&id)?;
+        if entry.state.button_role != role {
+            return None;
+        }
+        match &entry.native {
+            Native::Button { button, .. } if button.is_sensitive() => {
+                Some((false, Target::Button(button.clone())))
+            }
+            _ if pressable_surface(entry) => Some((entry.state.a11y_hidden, Target::Surface(id))),
+            _ => None,
+        }
+    });
+    let (unseen, seen): (Vec<_>, Vec<_>) = with_role.partition(|(unseen, _)| *unseen);
+    let target = unseen.into_iter().next_back();
+    Some(target.or_else(|| seen.into_iter().next())?.1)
 }
 
 /// Mark the window holding `widget` for a default-button refresh at the end

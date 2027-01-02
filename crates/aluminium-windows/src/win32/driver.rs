@@ -80,13 +80,13 @@ impl Win32TestDriver {
     /// Start `app` on the Win32 backend with the platform text measurer,
     /// apply its initial batch and show its windows.
     pub fn new(app: App) -> Result<Self, AluError> {
-        Self::start(UiCore::new(app), true)
+        Self::start(UiCore::new(app), true, false)
     }
 
     /// Like [`Win32TestDriver::new`], with a core that has what an ops client
     /// made before the start, as the bindings do.
     pub fn from_core(core: UiCore) -> Result<Self, AluError> {
-        Self::start(core, true)
+        Self::start(core, true, false)
     }
 
     /// Like [`Win32TestDriver::new`], but measure text with `measurer`. With
@@ -97,12 +97,34 @@ impl Win32TestDriver {
         app: App,
         measurer: impl TextMeasurer + 'static,
     ) -> Result<Self, AluError> {
-        let core = UiCore::new(app);
-        core.set_measurer(measurer);
-        Self::start(core, false)
+        Self::measured(app, measurer, false)
     }
 
-    fn start(core: UiCore, platform_measurer: bool) -> Result<Self, AluError> {
+    /// Like [`with_measurer`](Self::with_measurer), with the metrics that
+    /// Windows gives an app: the sizes of its controls, its font and its
+    /// idioms. Only the width of a text is `measurer`'s.
+    pub fn with_platform_metrics(
+        app: App,
+        measurer: impl TextMeasurer + 'static,
+    ) -> Result<Self, AluError> {
+        Self::measured(app, measurer, true)
+    }
+
+    fn measured(
+        app: App,
+        measurer: impl TextMeasurer + 'static,
+        platform_metrics: bool,
+    ) -> Result<Self, AluError> {
+        let core = UiCore::new(app);
+        core.set_measurer(measurer);
+        Self::start(core, false, platform_metrics)
+    }
+
+    fn start(
+        core: UiCore,
+        platform_measurer: bool,
+        platform_metrics: bool,
+    ) -> Result<Self, AluError> {
         let measuring = match platform_measurer {
             true => Measuring::Platform,
             false => Measuring::Given,
@@ -110,6 +132,9 @@ impl Win32TestDriver {
         let mut content = None;
         let start = |shell, measuring| -> Result<Rc<dyn Content>, AluError> {
             let made = Win32Content::make(shell, measuring)?;
+            if platform_metrics {
+                made.install_metrics();
+            }
             content = Some(made.clone());
             Ok(made)
         };
@@ -188,6 +213,14 @@ impl Win32TestDriver {
         let value_of = |id: WidgetId| self.snapshot(id).and_then(|s| s.value);
         super::uia::dump(&self.session.shared, &value_of)
             .map_err(|e| format!("UI Automation dump failed: {e}"))
+    }
+
+    /// Widget `id`'s line of [`a11y_tree`](Self::a11y_tree), with the name
+    /// UI Automation gives it, also where that is the text in it.
+    pub fn a11y_element(&self, id: WidgetId) -> Result<String, String> {
+        let value_of = |id: WidgetId| self.snapshot(id).and_then(|s| s.value);
+        super::uia::element(&self.session.shared, &value_of, id)
+            .map_err(|e| format!("UI Automation has no {id}: {e}"))
     }
 
     /// For this crate's tests: the channels still animating, and whether
@@ -695,8 +728,10 @@ impl BackendTestDriver for Win32TestDriver {
             }
             (NativeAction::Step(up), K::NumberInput) => {
                 // The up-down (UDS_ARROWKEYS) handles arrow keys in its
-                // buddy EDIT and notifies UDN_DELTAPOS, as a click would.
-                post_key(hwnd, if up { VK_UP } else { VK_DOWN });
+                // buddy EDIT and notifies UDN_DELTAPOS, as a click would. Sent,
+                // as Return for Submit: through the queue, keyboard dispatch
+                // would give it to the focused widget, a drawn drop-down.
+                send_key(hwnd, if up { VK_UP } else { VK_DOWN });
             }
             (NativeAction::Select(index), K::Select) => {
                 // A pick from the list sets the selection, then notifies.
