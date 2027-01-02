@@ -673,12 +673,13 @@ impl ShellDriver {
     /// for a content's driver that sends the mouse's input itself. With
     /// `in_front` the window is raised over every other first and has the
     /// foreground, and the point has to be on it. From then on the pump
-    /// delivers the system's own moves again.
+    /// delivers the system's own moves again. Without it, a button is held.
     ///
     /// # Errors
     ///
-    /// The window is not open; or another is at that point, which the error
-    /// names.
+    /// The window is not open; or another is at that point; or another program
+    /// came to the front while the button was held, which ends the press. The
+    /// error names that window, or that program.
     pub fn on_screen(
         &mut self,
         window: WindowId,
@@ -698,6 +699,10 @@ impl ShellDriver {
                     "the point {at:?} is not over {window:?}: {what} is there"
                 ));
             }
+        } else if let Some(what) = super::driver_front::other_program_in_front() {
+            return Err(format!(
+                "another program came to the front while a button was held, and ended the press: {what}"
+            ));
         }
         Ok((point.x, point.y))
     }

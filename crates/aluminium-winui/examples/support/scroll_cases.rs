@@ -1,7 +1,9 @@
 //! `Scroll` in the real content, for `content_probe`: `scroll` (wheel, keys,
-//! the app's wish to see a widget, a view in a view, hiding, fewer rows) and
-//! `scroll-start` (a wish in the first turn), and `scroll-field` (a field that
-//! gets the focus).
+//! the app's wish to see a widget, a view in a view, hiding, fewer rows),
+//! `scroll-start` (a wish in the first turn), `scroll-focus` (the focus that
+//! the app gives, and Tab) and `scroll-field` (a field that gets the focus).
+
+use std::sync::atomic::AtomicBool;
 
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_NEXT};
@@ -10,8 +12,11 @@ use super::*;
 
 /// The app shows "row 20" (1), "row 0" (2), "in 9" of the inner view (3),
 /// takes all rows but five (4), hides the view (5), or adds a view at the end
-/// and shows the last of it, then "row 0" (6).
+/// and shows the last of it, then "row 0" (6). It gives the focus to "row 20"
+/// (7), "row 18" (8), "in 9" (9) or "row 0" (10).
 static WISH: AtomicU32 = AtomicU32::new(0);
+/// Whether the kit draws the rows.
+static DRAWN: AtomicBool = AtomicBool::new(false);
 
 const ROWS: usize = 30;
 /// A row with the space under it, and the view, in points.
@@ -22,7 +27,10 @@ fn row(prefix: &'static str, i: usize, handle: Option<FocusHandle>) -> View {
     let name = format!("{prefix} {i}");
     let (clicked, focused) = (name.clone(), name.clone());
     let row = Button::new(name.clone())
-        .control_style(ControlStyle::Native)
+        .control_style(match DRAWN.load(Ordering::SeqCst) {
+            true => ControlStyle::Themed,
+            false => ControlStyle::Native,
+        })
         .height(32.0)
         .on_click(move || say(format!("clicked {clicked}")))
         .on_focus(move |on| say(format!("focus {focused} {on}")))
@@ -34,14 +42,14 @@ fn row(prefix: &'static str, i: usize, handle: Option<FocusHandle>) -> View {
 }
 
 fn view(at_start: bool) -> View {
-    let [first, far, inner] = [(); 3].map(|()| FocusHandle::new());
+    let [first, near, far, inner] = [(); 4].map(|()| FocusHandle::new());
     let few = signal(false);
     let more = signal(false);
     let late = FocusHandle::new();
     let gone = signal(false);
     {
         let (first, far, inner) = (first.clone(), far.clone(), inner.clone());
-        let late = late.clone();
+        let (near, late) = (near.clone(), late.clone());
         // The first turn comes before XAML has loaded the view.
         interval(if at_start { 1 } else { 30 }, move || {
             let what = WISH.swap(0, Ordering::SeqCst);
@@ -56,6 +64,10 @@ fn view(at_start: bool) -> View {
                     late.scroll_to_visible();
                     first.scroll_to_visible();
                 }
+                7 => far.focus(),
+                8 => near.focus(),
+                9 => inner.focus(),
+                10 => first.focus(),
                 _ => gone.set(true),
             }
             say(format!("wish {what}"));
@@ -72,6 +84,7 @@ fn view(at_start: bool) -> View {
         move |_, i| {
             let handle = match i {
                 0 => Some(first.clone()),
+                18 => Some(near.clone()),
                 20 => Some(far.clone()),
                 _ => None,
             };
@@ -454,6 +467,51 @@ pub fn at_start() {
         d.stands_at("row 20 at the bottom", "row 20", "view", (168.0, 200.0));
         let _ = desk::capture_screen("start.bmp");
     });
+}
+
+/// The app gives the focus to what is out of sight, drawn or not, and to what is
+/// in view already; Tab after it.
+pub fn focus() {
+    for drawn in [false, true] {
+        println!("DRAWN {drawn}");
+        DRAWN.store(drawn, Ordering::SeqCst);
+        drive(false, |d| {
+            let goes = |wish: u32, to: &str| {
+                let at = d.mark();
+                d.wish(wish);
+                let line = format!("focus {to} true");
+                d.until("it has the focus", || d.since(at).contains(&line));
+                d.settle();
+            };
+            d.stands_at("the first row", "row 0", "view", (0.0, 32.0));
+            goes(7, "row 20");
+            d.stands_at("a row below is shown", "row 20", "view", (168.0, 200.0));
+            goes(8, "row 18");
+            d.stands_at(
+                "one in view scrolls nothing",
+                "row 20",
+                "view",
+                (168.0, 200.0),
+            );
+            goes(10, "row 0");
+            d.stands_at("a row above is shown", "row 0", "view", (0.0, 32.0));
+            goes(9, "in 9");
+            d.stands_at("in the inner view", "in 9", "inner", (88.0, 120.0));
+            d.stands_at("and in the outer one", "in 9", "view", (168.0, 200.0));
+            goes(10, "row 0");
+            for _ in 0..6 {
+                d.key(VK_TAB);
+            }
+            d.until("Tab goes on", || d.focused() == "row 6");
+            d.settle();
+            let (top, bottom) = d.within("row 6", "view");
+            check(
+                "and shows it whole",
+                top >= -1.0 && bottom <= VIEW + 1.0 && bottom - top > 30.0,
+                (top, bottom),
+            );
+        });
+    }
 }
 
 fn drive(at_start: bool, cases: fn(&Driver)) {
