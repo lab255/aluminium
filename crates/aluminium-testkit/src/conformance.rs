@@ -646,6 +646,7 @@ pub fn scenarios() -> Vec<Scenario> {
         scroll(),
         form(),
         radio_click_focus(),
+        segment_click_focus(),
         radio_press_cut("radio-press-cut-bottom", Cut::Bottom),
         radio_press_cut("radio-press-cut-top", Cut::Top),
         window_resize_and_close(),
@@ -1192,13 +1193,7 @@ fn radio_click_focus() -> Scenario {
                     format!("volume {} size {}", volume.get(), size.get())
                 }))
                 .child(Text::dynamic(move || {
-                    let went = (volume.get(), size.get()) == after_key;
-                    let text = if went {
-                        "as the system does"
-                    } else {
-                        "not yet"
-                    };
-                    text.to_string()
+                    as_the_system_does((volume.get(), size.get()) == after_key)
                 }))
                 .into()
         })
@@ -1210,6 +1205,15 @@ fn radio_click_focus() -> Scenario {
     .expect_shown("volume 4 size 1")
     .key(Key::ArrowDown)
     .expect_shown("as the system does")
+}
+
+fn as_the_system_does(went: bool) -> String {
+    let text = if went {
+        "as the system does"
+    } else {
+        "not yet"
+    };
+    text.to_string()
 }
 
 /// What a [`radio_press_cut`] group has out of sight.
@@ -1284,6 +1288,52 @@ fn radio_press_cut(name: &str, cut: Cut) -> Scenario {
 fn click_takes_focus() -> bool {
     let platform = use_theme().with(|t| t.idiom.platform);
     platform != aluminium_core::Platform::MacOS
+}
+
+/// A click on a segment gives the segmented control the focus on Windows and GNOME:
+/// the next arrow key chooses in it, and the field that had the focus keeps its text
+/// and is told that it lost it. On Apple's systems the field keeps the focus.
+fn segment_click_focus() -> Scenario {
+    Scenario::new("segment-click-focus", || {
+        window("Click a segment", || {
+            let (text, shown) = (signal(String::new()), signal(0));
+            let told = signal(String::new());
+            let after_key = match click_takes_focus() {
+                true => ("+-", 2),
+                false => ("+", 1),
+            };
+            Column::new()
+                .gap(12.0)
+                .padding(16.0)
+                .child(
+                    TextInput::new()
+                        .bind(text)
+                        .on_focus(move |f| told.update(|t| t.push(if f { '+' } else { '-' })))
+                        .test_id("field"),
+                )
+                .child(
+                    aluminium_core::controls::Segmented::new(["List", "Grid", "Map"])
+                        .bind(shown)
+                        .test_id("segments"),
+                )
+                .child(Text::dynamic(move || {
+                    format!("{} segment {}", text.get(), shown.get())
+                }))
+                .child(Text::dynamic(move || {
+                    let went = (&*told.get(), shown.get()) == after_key;
+                    as_the_system_does(went)
+                }))
+                .into()
+        })
+    })
+    .focus(Locator::test_id("field"))
+    .type_text(Locator::test_id("field"), "ab")
+    .expect_shown("ab segment 0")
+    .pointer_click(Locator::text("Grid"))
+    .expect_shown("ab segment 1")
+    .key(Key::ArrowRight)
+    .expect_shown("as the system does")
+    .expect(Locator::test_id("field"), Expect::Text("ab".into()))
 }
 
 /// `WindowResized` and `WindowCloseRequested` through the native window.
@@ -5183,6 +5233,7 @@ mod tests {
             "color-picker-flyout",
             "table-sort",
             "radio-click-focus",
+            "segment-click-focus",
             "radio-press-cut-bottom",
             "radio-press-cut-top",
         ] {
