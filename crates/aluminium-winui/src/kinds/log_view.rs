@@ -380,7 +380,8 @@ impl LogView {
         // Once for all lines that came at once.
         let now = self.lines.borrow().selection();
         let selected = self.told.replace(now) != now;
-        panel::tell_text(&self.panel.cast()?, self.is_new.take(), selected)
+        panel::tell_text(&self.panel.cast()?, self.is_new.take(), selected);
+        Ok(())
     }
 
     fn draw(&self, font: &Font, width: f64) -> Result<()> {

@@ -471,8 +471,8 @@ modal`, `content/modals.rs`):
 
 ## 5. `TextInput` and `Scroll`
 
-Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start` and
-`behind`, and by `kinds_probe text`.
+Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start`,
+`scroll-field` and `behind`, and by `kinds_probe text`.
 
 - **Each edit is told in its place.** `TextChanging` comes in the call that
   changes the text, also for a write by UI Automation, so that an edit stands in
@@ -504,6 +504,9 @@ Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start` and
 - **Wishes to show a widget** are carried out in the order they were made. One
   that waits for its view to be loaded is void in each view that a later one has
   moved.
+- **A `TextInput` or `SecureInput` is shown by our rule**, no further than it takes,
+  when XAML asks for it (`BringIntoViewRequested`): after the focus, by Tab too, and
+  for an edit. A `TextArea` and a `NumberInput` are left to XAML.
 - Without its box (`Borderless`) the field keeps the width of its border, so that
   the text stays in its place, and its colours are transparent.
 - **In a box that the core draws** (`FieldChrome`) a field has no box either, and no
@@ -792,18 +795,14 @@ Ours: `kinds/table/mod.rs` is the view, `kinds/table/plan.rs` what it shows wher
 data, tested on every host), `kinds/table/parts.rs` the XAML parts that are used again and
 again, `kinds/table/input.rs` what the user does with the rows, `kinds/table/head.rs` what
 they do with the header (its sums are in `kinds/table/columns.rs`), `kinds/table/hosts.rs` the controls in cells,
-and `content/tables.rs` asks
+`kinds/table/assist.rs` what assistive technology has of it, and `content/tables.rs` asks
 the core for rows. Tested by `content_probe table`, `table-heights`, `table-list`,
 `table-fling`, `table-looks`, `table-press`, `table-busy`, `table-keys`, `table-menu`,
 `table-touch`, `table-through`, `table-rings`, `table-header`, `table-header-more`, `table-header-keys`,
 `table-sideways`, `table-header-looks`, `table-cells`, `table-cells-touch`, `table-cells-tab`,
-`table-cells-kept`, `table-cells-slider` and `table-cells-looks`. Seven of them are there with `-plain` too: the same with
+`table-cells-kept`, `table-cells-slider`, `table-cells-looks`, `table-assist`, `table-assist-cells`,
+`table-assist-press`, `table-assist-far`, `table-assist-asks`, `table-assist-list` and `going-table`. Ten of them are there with `-plain` too: the same with
 the drawn table of Windows, which has to answer alike.
-
-**Not finished, so the core does not get it yet** (`Capabilities::tables` is off): apps
-have the composed table. Only the probe turns ours on (`WinUiBackend::with_tables`).
-So far there are the rows, the header, scrolling both ways, and what the pointer, a finger and the
-keyboard do with all that. Controls in cells and UI Automation are still to come.
 
 - **Why not a list control.** The core knows the rows, which are chosen, and how high
   each is; it gives the rows in view and a few around them, and keeps the topmost one in
@@ -854,6 +853,24 @@ keyboard do with all that. Controls in cells and UI Automation are still to come
 - **The header's keys** are those of `docs/design/WAVE6.md` 3.5: if a column sorts, Tab comes to
   the header first and then to the rows. Left and Right go from title to title, which are scrolled
   into view, and Space or Return sorts. The ring is round the title then.
+- **For assistive technology** it is a data grid with a header, or a list, and the rows in view
+  with their cells. What it reads and may do is in `aluminium_windows::table_reading`, which the
+  drawn table of Windows has too. None of these parts has an element of XAML's, so each has a peer
+  of ours of its own, which stays with its row while others come and go.
+- **A row that is not in view** can be found by its number or name, read, selected and scrolled to.
+  The core builds it in the middle of the call (`Shell::between_turns`): only between two turns,
+  and no handler of the app runs, only what builds its rows. What the app's rows ask for meanwhile,
+  a dialog or other rows, comes with the answer, and the call goes on with what is there then. In
+  the middle of a turn, or if XAML asks by itself, the row's last words are the answer, and the row
+  comes in a turn.
+- **The press of a row** is offered if the app opens rows (`AccessibilityActions` with `PRESS`).
+  The answer does not wait for the app. The press is queued as a click is, and at its turn the
+  core is told (`RowPressed`) of the row where it is then, unless it is gone or disabled, or a
+  dialog came. The core does the rest: the focus, the selection, and the app's `on_activate`.
+  A control in a cell has its own press, which is none of the row.
+- **The controls in a cell** are found in it, by their place, by a search and by the way up from
+  them. The cell's `Canvas` is in a panel whose peer hands on to that of the cell, or in a list to
+  that of the row.
 - **Sideways**, columns that are wider than the view scroll with the wheel, a finger, the bar, and
   Left and Right in the rows. The header goes with them.
 - **The look.** With the Windows theme it has WinUI's own colours: the card, and those of

@@ -48,6 +48,7 @@ mod probe {
     mod select_cases;
     mod state_cases;
     mod surface_cases;
+    mod table_assist_cases;
     mod table_cases;
     mod table_cell_cases;
     mod table_header_cases;
@@ -68,7 +69,7 @@ mod probe {
     use aluminium_core::tree::{NodeId, NodeKind, Op, WindowOptions};
     use aluminium_core::{AluError, UiCore};
     use aluminium_winui::xaml::host::Runtime;
-    use aluminium_winui::xaml::refused_parents;
+    use aluminium_winui::xaml::lost_for_others;
     use aluminium_winui::WinUiBackend;
     use windows::core::{Interface, BOOL};
     use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -113,6 +114,10 @@ mod probe {
         if case == "listen" {
             return state_cases::listen();
         }
+        // Nor this one: that of `table-assist-far`.
+        if case == "far" {
+            return table_assist_cases::far_away();
+        }
         // Nor this one: that of the web views.
         if case == "tree" {
             let window: isize = std::env::args().nth(2).unwrap().parse().unwrap();
@@ -141,6 +146,7 @@ mod probe {
             "close-open" => kinds_cases::close_open(),
             "scroll" => scroll_cases::scroll(),
             "scroll-start" => scroll_cases::at_start(),
+            "scroll-field" => scroll_cases::field(),
             "text" => text_cases::text(),
             "text-compose" => text_cases::composed(),
             "secure" => field_cases::secure(),
@@ -271,12 +277,22 @@ mod probe {
             "table-cells-kept-plain" => table_cell_cases::kept_plain(),
             "table-cells-slider" => table_cell_cases::slider(),
             "table-cells-looks" => table_cell_cases::looks(),
+            "table-assist" => table_assist_cases::assist(),
+            "table-assist-plain" => table_assist_cases::assist_plain(),
+            "table-assist-cells" => table_assist_cases::assist_cells(),
+            "table-assist-far" => table_assist_cases::assist_far(),
+            "table-assist-press" => table_assist_cases::assist_press(),
+            "table-assist-press-plain" => table_assist_cases::assist_press_plain(),
+            "table-assist-asks" => table_assist_cases::assist_asks(),
+            "table-assist-list" => table_assist_cases::assist_list(),
+            "table-assist-list-plain" => table_assist_cases::assist_list_plain(),
             "driver" => driver_cases::driver(),
             "modal" => modal_cases::modal(),
             "after-dialog" => after_cases::after_dialog(),
             "going-buttons" => going_cases::of_buttons(),
             "going-page" => going_cases::of_page(),
             "going-hidden" => going_cases::of_hidden(),
+            "going-table" => going_cases::of_table(),
             "going-scrolled" => going_cases::of_scrolled(),
             "rows-asked" => assist_cases::asked(),
             "at-point" => tree_cases::kinds_tree(),
@@ -330,8 +346,8 @@ mod probe {
         let done = app.run_with(backend);
         let drove = driver.join().is_ok();
         check("the driver came to its end", drove, ());
-        let refused = refused_parents();
-        check("every peer got its parent", refused == 0, refused);
+        let lost = lost_for_others();
+        check("nothing for other programs failed", lost == 0, lost);
         done.map_err(|error| error.to_string())
     }
 

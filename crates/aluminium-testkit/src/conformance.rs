@@ -1711,6 +1711,7 @@ fn shortcut_in_text_area() -> Scenario {
 /// closes, Return is the window's again.
 fn modal_dialog() -> Scenario {
     use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
+    let log = || Locator::test_id("log");
     Scenario::new("modal-dialog", || {
         window("Modal dialog", || {
             let log = signal(String::new());
@@ -1767,13 +1768,21 @@ fn modal_dialog() -> Scenario {
     .expect_shown("Dialog OK")
     .key_with(Key::Character('f'), Modifiers::PRIMARY)
     .key(Key::Enter)
-    .expect_text(Locator::test_id("log"), "pressed D")
+    // The default button's, or the first one's, which has the focus there.
+    // The other one is not pressed.
+    .expect_text_by_return_key(log(), "pressed D", "pressed X")
     .click("Open dialog")
     .expect_shown("Dialog Cancel")
     .key(Key::Escape)
-    .expect_text(Locator::test_id("log"), "pressed DX")
+    .expect_text_by_return_key(log(), "pressed DX", "pressed XX")
     .key(Key::Enter)
-    .expect_text(Locator::test_id("log"), "pressed DXW")
+    .expect_text_by_return_key(log(), "pressed DXW", "pressed XXW")
+    // With the focus on a button that is not the default one the two rules
+    // differ on every platform.
+    .click("Open dialog")
+    .focus("Dialog Cancel")
+    .key(Key::Enter)
+    .expect_text_by_return_key(log(), "pressed DXWD", "pressed XXWX")
 }
 
 /// One key, one owner: Return submits a field, or is heard by a surface, and
@@ -3549,7 +3558,7 @@ fn scroll_to_visible() -> Scenario {
 /// still scrolls a far widget into view, and a text area with overlay bars
 /// takes text. Each shows the presentation it was given
 /// ([`Field::ScrollBars`]), and the scroll view's follows a signal. A
-/// backend that honours neither presentation is not asked.
+/// backend is not asked about a presentation that it does not honour.
 fn scroll_bars() -> Scenario {
     Scenario::new("scroll-bars", || {
         let bars = signal(ScrollBars::Classic);
@@ -4165,7 +4174,6 @@ fn color_page(picker: impl Fn(ColorPicker) -> ColorPicker + Clone + 'static) -> 
 /// clicks on its parts, taken back with Escape; a hex code typed, and
 /// Return, which closes it and keeps the colour.
 fn color_picker_flyout() -> Scenario {
-    let primary = PointerPress::new(PointerButton::Primary);
     Scenario::new("color-picker-flyout", || color_window(|p| p))
         .expect_shown("tint 400")
         // The first click in a window that is not key only makes it so on
@@ -4174,14 +4182,12 @@ fn color_picker_flyout() -> Scenario {
         .pointer_click(Locator::test_id("tint"))
         .expect_focused(Locator::test_id("tint.saturation"), true)
         .a11y("an open panel")
-        // The middle of the hue and of the square, at whole points: a
-        // display's pointer goes to no others, and the colour is exact.
-        .pointer_down(147.0, 232.0, primary)
-        .pointer_up(147.0, 232.0, primary)
+        // The middle of the hue and of the square, wherever the platform's
+        // heights put them.
+        .pointer_click(Locator::test_id("tint.hue"))
         .expect_focused(Locator::test_id("tint.hue"), true)
         .expect_shown("tint 044")
-        .pointer_down(147.0, 138.0, primary)
-        .pointer_up(147.0, 138.0, primary)
+        .pointer_click(Locator::test_id("tint.square"))
         .expect_shown("tint 122")
         .key(Key::Escape)
         .expect_shown("tint 400")
@@ -4870,6 +4876,26 @@ fn cells_focus_escape() -> Scenario {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Scenarios whose steps go by what the platform has of its own: the
+    /// heights of controls and rows, and who has Return.
+    #[test]
+    fn what_goes_by_the_platform_passes_on_each_ones_metrics() {
+        use crate::{DriverTarget, HeadlessDriver};
+        use aluminium_core::Platform;
+        for name in ["modal-dialog", "color-picker-flyout", "table-sort"] {
+            let all = scenarios();
+            let scenario = all.iter().find(|s| s.name == name).expect(name);
+            for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+                let capabilities = scenario.reference_capabilities();
+                let driver = HeadlessDriver::on_platform(scenario.app(), capabilities, platform);
+                let mut target = DriverTarget::new(driver, scenario.app());
+                if let Err(e) = crate::scenario::run(scenario, &mut target) {
+                    panic!("{name} on {platform:?}: {e}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn unsupported_navigation_downloads_fail_on_the_result_label() {

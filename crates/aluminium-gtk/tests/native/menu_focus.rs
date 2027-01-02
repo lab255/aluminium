@@ -249,7 +249,7 @@ fn a_command_moves_it() {
     w.driver.key_press(MAIN, Key::Escape, Modifiers::NONE);
     w.driver.pump(SETTLE);
     w.typed("x");
-    assert!(w.text(w.first).contains('x'), "once it has closed");
+    assert_eq!(w.text(w.first), "axd", "once it has closed");
 
     w.focus_first();
     w.choose(&["Go", "Panel"]);

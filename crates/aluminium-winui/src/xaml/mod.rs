@@ -13,6 +13,7 @@ pub mod host;
 pub(crate) mod keep_out;
 pub mod local;
 mod menus;
+pub(crate) mod others;
 pub(crate) mod panel;
 mod strip;
 mod table;
@@ -21,7 +22,9 @@ pub(crate) mod usable;
 mod widgets;
 
 #[doc(hidden)]
-pub use usable::{peers, refused_parents};
+pub use others::lost_for_others;
+#[doc(hidden)]
+pub use usable::peers;
 
 /// A WinRT result, of the `windows-core` the bindings are made for.
 pub type Result<T> = windows_core::Result<T>;

@@ -280,16 +280,16 @@ impl Surface {
             return Ok(other);
         }
         let panel = self.element()?;
-        panel::tell(&panel, &was, &look.said())?;
+        panel::tell(&panel, &was, &look.said());
         match (options, look.choice()) {
             (None, None) => {}
             (Some((names, was)), Some((now_names, now))) if names == now_names => {
                 if was != now {
-                    panel::tell_chosen(&look.options(), was, now)?;
+                    panel::tell_chosen(&look.options(), was, now);
                 }
             }
             // Others, or the first, or none any more.
-            _ => panel::tell_options(&panel)?,
+            _ => panel::tell_options(&panel),
         }
         Ok(None)
     }

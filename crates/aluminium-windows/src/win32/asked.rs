@@ -1,4 +1,4 @@
-//! What assistive technology asks of a surface, or of a row of a drawn table,
+//! What assistive technology asks of a surface, or of a row or a title of a drawn table,
 //! on its way to the core.
 //!
 //! An accessible object's call is answered at once, and what it asks for is
@@ -26,7 +26,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use aluminium_core::protocol::{AccessibilityAction, Event, WidgetId};
+use aluminium_core::protocol::{AccessibilityAction, ColumnId, Event, WidgetId};
 
 use super::modals::Began;
 use super::set_aside::may_change;
@@ -104,6 +104,8 @@ pub(super) enum What {
     Value(f64),
     /// The press of a table's row (`table/uia.rs`).
     Row(RowKey),
+    /// The press of a column's title, which asks for the rows in its order.
+    Title(ColumnId),
 }
 
 struct Request {
@@ -229,6 +231,10 @@ pub(super) fn arrived(shared: &Rc<Win32Content>, hwnd: HWND, number: usize) {
         What::Row(row) => super::table::uia::pressable(shared, id, row),
         _ => None,
     };
+    let sorts = match what {
+        What::Title(column) => super::table::uia::sorts(shared, id, column),
+        _ => false,
+    };
     let offered = {
         let st = shared.state.borrow();
         let w = st.widgets.get(&id.0);
@@ -244,6 +250,7 @@ pub(super) fn arrived(shared: &Rc<Win32Content>, hwnd: HWND, number: usize) {
                 What::Click => w.clickable,
                 What::Choose(option) => w.clickable && option.is_still(shared, &st, id),
                 What::Value(_) => super::uia_provider::settable(w),
+                What::Title(_) => sorts,
                 What::Row(_) => row.is_some() && w.a11y.actions.offers(AccessibilityAction::Press),
             })
     };
@@ -256,6 +263,9 @@ pub(super) fn arrived(shared: &Rc<Win32Content>, hwnd: HWND, number: usize) {
             .deliver_now(Event::AccessibilityAction { id, action }),
         What::Click | What::Choose(_) => shared.shell.deliver_now(Event::Clicked { id }),
         What::Value(value) => super::uia_provider::set_value(shared, hwnd, value),
+        What::Title(column) => shared
+            .shell
+            .deliver_now(Event::SortRequested { id, column }),
         What::Row(_) => {
             if let Some((revision, row)) = row {
                 let pressed = Event::RowPressed { id, revision, row };

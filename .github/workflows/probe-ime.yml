@@ -1,0 +1,60 @@
+name: Scenarios on WinUI
+on:
+  push:
+    branches: ["probe/w-reveal"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  winui:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - shell: pwsh
+        run: .github/scripts/minimise-runner-windows.ps1 | Out-Null
+      - shell: pwsh
+        run: .github/scripts/let-programs-come-to-front.ps1 | Out-Null
+      - name: Build and run
+        shell: bash
+        env:
+          ALUMINIUM_CONFORMANCE: winui
+        run: |
+          stage=target/winui-conformance
+          cargo build -q --locked -p aluminium-winui-sdk --bins && target/debug/winui-sdk.exe stage "$stage" x64 en-us > /dev/null
+          mt=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/mt.exe | tail -1)
+          man() { MSYS2_ARG_CONV_EXCL='*' "$mt" -nologo -manifest 'crates\aluminium-winui\runtime\app.manifest' 'examples\counter-rs\app.manifest' "-outputresource:target\\winui-conformance\\$1;1" > /dev/null; }
+          put() {
+            cargo test -q --locked --no-run -p aluminium-testkit --features winui --test conformance --message-format json > built.json || return 1
+            cp "$(jq -r 'select(.target.name? == "conformance") | .executable // empty' built.json)" "$stage/conformance.exe"
+            cargo build -q --locked -p aluminium-winui --example content_probe || return 1
+            cp target/debug/examples/content_probe.exe "$stage/"
+            man conformance.exe && man content_probe.exe
+          }
+          case_() { timeout 120 "$stage/content_probe.exe" "$1" > case.txt 2>&1 && grep -q "RESULT total: 0 wrong" case.txt; }
+          bad=0
+          put || { echo "no build"; exit 1; }
+          if "$stage/conformance.exe" > out.txt 2>&1; then echo "PASS whole"; else echo "FAIL whole"; bad=1; fi
+          grep -oE "^conformance on.*|^conformance [a-z0-9-]+ \.\.\. (FAILED|unexpected pass)" out.txt
+          for c in scroll scroll-start scroll-field text text-compose secure area-text behind modal; do if case_ $c; then echo "PASS case $c"; else echo "FAIL case $c"; sed -n 's/^RESULT \(.*\): WRONG.*/  wrong: \1/p' case.txt; bad=1; fi; done
+          # what is undone, and the check that has to see it
+          F=crates/aluminium-winui/src/kinds/text_input.rs; cp $F keep.rs
+          sed -i 's/args.SetHandled(true)/args.SetHandled(false)/' $F
+          if cmp -s keep.rs $F || ! put; then echo "FAIL own-scroll: not undone"; bad=1; else
+            if "$stage/conformance.exe" color-picker-low-window > out.txt 2>&1; then echo "FAIL own-scroll: scenario still green"; bad=1; elif grep -q "step 6.*mismatch" out.txt; then echo "PASS own-scroll: scenario red at its step"; else echo "FAIL own-scroll: red elsewhere"; bad=1; fi
+            if case_ scroll-field; then echo "FAIL own-scroll: case still green"; bad=1; else echo "PASS own-scroll: case red"; fi
+          fi
+          cp keep.rs $F; touch $F
+          F=crates/aluminium-winui/src/kinds/text_input.rs; cp $F keep.rs
+          sed -i 's/^            tell.show();/            let _ = \&tell;/' $F
+          if cmp -s keep.rs $F || ! put; then echo "FAIL our-scroll: not undone"; bad=1; else
+            if case_ scroll-field; then echo "FAIL our-scroll: case still green"; bad=1; else echo "PASS our-scroll: case red"; fi
+          fi
+          exit $bad
+      - name: Delete Microsoft's files
+        if: always()
+        shell: bash
+        run: rm -rf target

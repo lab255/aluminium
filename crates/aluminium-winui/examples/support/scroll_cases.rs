@@ -1,6 +1,7 @@
 //! `Scroll` in the real content, for `content_probe`: `scroll` (wheel, keys,
 //! the app's wish to see a widget, a view in a view, hiding, fewer rows) and
-//! `scroll-start` (a wish in the first turn).
+//! `scroll-start` (a wish in the first turn), and `scroll-field` (a field that
+//! gets the focus).
 
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_NEXT};
@@ -307,6 +308,94 @@ pub fn scroll() {
         );
         d.print();
     });
+}
+
+/// A field that gets the focus from the app, or by Tab, is shown: after the
+/// app's wish at the edge, no further than it takes.
+pub fn field() {
+    fn view() -> View {
+        let handles = [(); 4].map(|()| FocusHandle::new());
+        let asked = handles.clone();
+        interval(30, move || match WISH.swap(0, Ordering::SeqCst) {
+            0 => {}
+            what => {
+                let it = &asked[what as usize - 1];
+                it.focus();
+                // The two buttons, at the ends.
+                if what > 2 {
+                    it.scroll_to_visible();
+                }
+            }
+        })
+        .detach();
+        let [plain_field, secret, first, end] = handles;
+        let space = || Column::new().height(300.0);
+        let style = ControlStyle::Native;
+        let button = |name: &'static str, handle: &FocusHandle| {
+            let button = plain(name).height(32.0).focus_handle(handle);
+            Column::new().height(40.0).child(button)
+        };
+        let rows = Column::new()
+            .child(button("first", &first))
+            .child(space())
+            .child(
+                TextInput::new()
+                    .control_style(style)
+                    .height(32.0)
+                    .focus_handle(&plain_field)
+                    .test_id("field"),
+            )
+            .child(space())
+            .child(
+                SecureInput::new()
+                    .control_style(style)
+                    .height(32.0)
+                    .focus_handle(&secret)
+                    .test_id("secret"),
+            )
+            .child(space())
+            .child(button("end", &end));
+        Column::new()
+            .padding(20.0)
+            .child(
+                Column::new()
+                    .height(VIEW as f32)
+                    .child(Scroll::new(rows).test_id("view")),
+            )
+            .into()
+    }
+    let window = Window::new("Content", view).size(320.0, 300.0);
+    let done = run(App::new().window(window), WinUiBackend::new(), |d| {
+        let edges = [("down", (168.0, 200.0)), ("up", (0.0, 32.0))];
+        d.stands_at("the top", "first", "view", (0.0, 32.0));
+        for (way, want) in edges {
+            for (what, id) in [(1, "field"), (2, "secret")] {
+                // From where it is out of view on the other side.
+                let (wish, from) = match way {
+                    "down" => (3, "first"),
+                    _ => (4, "end"),
+                };
+                WISH.store(wish, Ordering::SeqCst);
+                d.until(from, || d.focused() == from);
+                d.is_still(from);
+                WISH.store(what, Ordering::SeqCst);
+                d.until("the field has the focus", || d.focused() == id);
+                d.stands_at(&format!("{id}, {way}"), id, "view", want);
+                d.is_still(id);
+                d.stands_at(&format!("{id}, {way}, and stays"), id, "view", want);
+            }
+        }
+        WISH.store(3, Ordering::SeqCst);
+        d.until("the first", || d.focused() == "first");
+        d.is_still("first");
+        d.key(VK_TAB);
+        d.until("Tab goes to the field", || d.focused() == "field");
+        d.is_still("field");
+        let (top, bottom) = d.within("field", "view");
+        let whole = top >= -1.0 && bottom <= VIEW + 1.0 && bottom - top > 30.0;
+        check("Tab shows it whole", whole, (top, bottom));
+    });
+    check("the app ends well", done.is_ok(), done);
 }
 
 /// The app wishes to see a row as soon as there is one.

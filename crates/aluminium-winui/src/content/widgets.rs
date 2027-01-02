@@ -90,6 +90,9 @@ impl Widget {
 
     /// How far down what is in it is scrolled, in points: 0 where nothing is.
     pub(super) fn scrolled(&self) -> f32 {
+        if let Some(table) = self.control.as_table() {
+            return table.with(|table| table.offset() as f32).unwrap_or(0.0);
+        }
         let scroll = self.control.as_scroll();
         scroll.map_or(0.0, |scroll| scroll.offset().unwrap_or(0.0))
     }
@@ -348,12 +351,7 @@ fn create(
             content: content.me.clone(),
             id,
         });
-    let parts = match kind {
-        // What the content does not declare it has not got.
-        WidgetKind::Table if !content.tables.are_on => None,
-        _ => kinds::make(kind, id, tell.clone())?,
-    };
-    let Some(Own(mut events, control)) = parts else {
+    let Some(Own(mut events, control)) = kinds::make(kind, id, tell.clone())? else {
         missing(content, format!("WidgetKind::{kind:?}"));
         return Ok(());
     };
@@ -437,8 +435,9 @@ fn create(
 /// How a control tells.
 fn tongue(content: &WinUiContent, window: WindowId, id: WidgetId) -> Tell {
     let (me, shell) = (content.me.clone(), content.shell.clone());
+    let shown = me.clone();
     let event = move |event| shell.emit(event);
-    Tell::with(event, move || {
+    let tell = Tell::with(event, move || {
         let Some(content) = me.upgrade() else {
             return false;
         };
@@ -447,6 +446,11 @@ fn tongue(content: &WinUiContent, window: WindowId, id: WidgetId) -> Tell {
             None => content
                 .window(window)
                 .is_some_and(|window| window.is_usable()),
+        }
+    });
+    tell.when_to_show(move || {
+        if let Some(content) = shown.upgrade() {
+            content.show_by_xaml(id);
         }
     })
 }
@@ -609,7 +613,7 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
                 Some(Prop::AccessibilitySelected(_)) => {
                     if let Some((was, now)) = selected {
                         if (was == Some(true)) != now {
-                            usable::tell_chosen(&widget.element, now)?;
+                            usable::tell_chosen(&widget.element, now);
                         }
                     }
                 }
