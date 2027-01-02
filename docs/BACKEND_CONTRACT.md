@@ -1783,6 +1783,9 @@ empty) and at least one button, in order. Each `AlertButton` has a
   choice, not an accident. On macOS Return is the default button's alone.
   A `Destructive` button never takes Return, wherever the focus is; Space
   presses it.
+  A key that is held answers one alert. In one drawn inside its window on
+  Win32 the repeats of Return, Escape and Space do nothing, so they do not
+  answer an alert that the first answer opened.
 * `ButtonRole::Cancel` is the button Escape chooses: Escape on an alert
   with a Cancel-role button completes it with that button's index, on
   every backend (AppKit's `\e` key equivalent, `TaskDialog`'s or the
