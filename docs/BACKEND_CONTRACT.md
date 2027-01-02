@@ -2891,14 +2891,23 @@ Without it, the core shows the URL as a label.
   WebKitGTK sends a key again that the page left unused (measured with
   2.52.6), which this rule does not need.
   * Where the window has a menu bar of its own (Windows), F10 and Alt with the
-    first letter of a title are the bar's, and F6 goes to the toolbar. While a
-    modal surface is shown, and without a bar, they are the page's.
+    first letter of a title are the bar's. While a modal surface is shown, and
+    without a bar, they are the page's.
+  * **F6** always leads out of a page. It is not the page's on any desktop
+    backend, whatever the page would do with it. An enabled button or menu item
+    of the app with that shortcut has it first. On Windows it goes to the
+    toolbar next, if something there can have the focus. Everywhere else, also
+    while a modal surface is shown, F6 goes to the stop that Tab goes to from
+    the web view, and Shift+F6 to the one before it. Only if nothing else in
+    reach can have the focus does the page get the key. Many Mac keyboards
+    send F6 only together with Fn. In other widgets F6 is
+    no key of the backend's, except to and from the toolbar on Windows.
   * On Win32 the browser waits for the answer, so the command runs in a turn
     after it. It does nothing if it, the window or the web view is gone or
     cannot be used by then. Keys that are held repeat as in a text input. Alt
     alone stays the page's: a mouse press in the page meanwhile, which makes
     it no menu key, is not heard of.
-  * macOS differs, as WebKit gives back what a page leaves unused. Only
+  * macOS differs, as WebKit gives back what a page leaves unused. Only F6 and
     Command shortcuts that do not edit come before the page there. The page
     gets all else first, Escape, Return and Control shortcuts too, and if it
     does not cancel the key or use it in a field, steps 3 and 4 follow.

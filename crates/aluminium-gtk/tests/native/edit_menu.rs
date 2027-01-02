@@ -31,6 +31,9 @@ pub const CASES: &[Case] = &[
         "the_edit_menu_works_in_a_grid",
         the_edit_menu_works_in_a_grid,
     ),
+    ("f6_leaves_a_page", f6_leaves_a_page),
+    ("f6_of_a_page_alone", f6_of_a_page_alone),
+    ("f6_from_a_page_in_a_dialog", f6_from_a_page_in_a_dialog),
 ];
 
 fn edit_menu() -> MenuBar {
@@ -416,4 +419,142 @@ fn the_edit_menu_works_in_a_grid() {
         wrong.is("behind a dialog", copied(d), "before");
     }
     wrong.end();
+}
+
+/// The page with the focus, which writes down the keys it gets.
+fn enter_page(d: &mut GtkTestDriver, page: WidgetId) {
+    let there = "String(!!document.getElementById('f'))";
+    let end = Instant::now() + WAIT;
+    while d.evaluate_js(page, there, WAIT).unwrap() != "true" && Instant::now() < end {
+        d.pump(Duration::from_millis(50));
+    }
+    let hear = "window.keys ??= (addEventListener('keydown', e => keys.push(e.key), true), []);
+        keys.length = 0; const f = document.getElementById('f'); f.focus(); f.value = ''";
+    d.evaluate_js(page, &format!("(() => {{ {hear}; return 'ok' }})()"), WAIT)
+        .unwrap();
+    d.pointer_move(page, 30.0, 18.0).unwrap();
+    for pressed in [true, false] {
+        d.pointer_button(1, pressed).unwrap();
+        d.pump(SETTLE);
+    }
+    // The keys do come to it.
+    d.key_press(MAIN, Key::F(8), Modifiers::NONE);
+    d.pump(SETTLE);
+    assert_eq!(page_got(d, page), "F8|", "the page has the keyboard");
+    d.evaluate_js(page, "keys.length = 0, 'ok'", WAIT).unwrap();
+}
+
+/// What the page got, and what is in its field.
+fn page_got(d: &mut GtkTestDriver, page: WidgetId) -> String {
+    let got = "keys.filter(k => k != 'Shift').join(' ') + '|' + document.getElementById('f').value";
+    d.evaluate_js(page, got, WAIT).unwrap()
+}
+
+const FIELD: &str = "data:text/html,<input id=f>";
+
+/// F6 goes where Tab would go from the page, and with Shift back; a command of
+/// the app's has it first.
+fn f6_leaves_a_page() {
+    let enabled: Rc<RefCell<Option<Signal<bool>>>> = Rc::default();
+    let given = enabled.clone();
+    let called = Rc::new(std::cell::Cell::new(0));
+    let n = called.clone();
+    let window = move || {
+        let (n, on) = (n.clone(), signal(false));
+        given.replace(Some(on));
+        let f6 = Shortcut::new(Key::F(6), Modifiers::NONE);
+        let command = Button::new("Command")
+            .shortcut(f6)
+            .enabled(move || on.get())
+            .on_click(move || n.set(n.get() + 1));
+        Column::new()
+            .child(TextInput::new())
+            .child(WebView::new(FIELD.to_string()).height(200.0))
+            .child(Button::new("After").on_click(move || on.set(true)))
+            .child(command)
+            .into()
+    };
+    let mut driver = boot(App::new().window(Window::new("Keys", window)));
+    let d = &mut driver;
+    if !d.capabilities().web_view {
+        return;
+    }
+    let page = only(d, WidgetKind::WebView);
+    let before = only(d, WidgetKind::TextInput);
+    let after = d
+        .widgets()
+        .into_iter()
+        .map(|(id, _)| id)
+        .find(|id| {
+            d.snapshot(*id)
+                .is_some_and(|s| s.text.as_deref() == Some("After"))
+        })
+        .expect("the button");
+    for (modifiers, to) in [(Modifiers::NONE, after), (Modifiers::SHIFT, before)] {
+        enter_page(d, page);
+        d.key_press(MAIN, Key::F(6), modifiers);
+        d.pump(SETTLE);
+        let got = page_got(d, page);
+        assert_eq!(
+            (d.focused(), got.as_str()),
+            (Some(to), "|"),
+            "{modifiers:?}"
+        );
+    }
+    d.perform(after, NativeAction::Click);
+    enter_page(d, page);
+    d.key_press(MAIN, Key::F(6), Modifiers::NONE);
+    d.pump(SETTLE);
+    assert_eq!(called.get(), 1);
+    d.type_text(MAIN, "x");
+    d.pump(SETTLE);
+    assert_eq!(page_got(d, page), "x|x");
+}
+
+/// With nothing beside it the page has the key, and the keyboard still.
+fn f6_of_a_page_alone() {
+    let window = || WebView::new(FIELD.to_string()).height(200.0).into();
+    let mut driver = boot(App::new().window(Window::new("Keys", window)));
+    let d = &mut driver;
+    if !d.capabilities().web_view {
+        return;
+    }
+    let page = only(d, WidgetKind::WebView);
+    enter_page(d, page);
+    d.key_press(MAIN, Key::F(6), Modifiers::NONE);
+    d.pump(SETTLE);
+    d.type_text(MAIN, "x");
+    d.pump(SETTLE);
+    assert_eq!(page_got(d, page), "F6 x|x");
+}
+
+/// From a page in a dialog F6 goes to what is in the dialog, both ways.
+fn f6_from_a_page_in_a_dialog() {
+    let window = || {
+        let _ = show_modal_overlay(OverlayPlacement::Center, || {
+            let page = WebView::new(FIELD.to_string()).width(300.0).height(150.0);
+            let inside = Button::new("Inside");
+            Column::new().child(inside).child(page).into()
+        });
+        let behind = TextInput::new;
+        Column::new().child(behind()).child(behind()).into()
+    };
+    let mut driver = boot(App::new().window(Window::new("Keys", window).size(480.0, 360.0)));
+    let d = &mut driver;
+    if !d.capabilities().web_view {
+        return;
+    }
+    let page = only(d, WidgetKind::WebView);
+    let inside = only(d, WidgetKind::Button);
+    for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+        enter_page(d, page);
+        d.key_press(MAIN, Key::F(6), modifiers);
+        d.pump(SETTLE);
+        let got = page_got(d, page);
+        assert_eq!(
+            (d.focused(), got.as_str()),
+            (Some(inside), "|"),
+            "{modifiers:?}"
+        );
+    }
 }

@@ -1893,6 +1893,10 @@ WebView::new("https://example.com")
   those that your app has no use for. On macOS the page comes first, except for
   shortcuts with Command, and your app gets what the page leaves
   ([Keys](BACKEND_CONTRACT.md#web-views)).
+* F6 leaves the page for the next control, and Shift+F6 for the one before. On
+  Windows both go to the toolbar if the window has one. A page cannot use F6
+  itself, unless it is all there is in the window. In a dialog F6 stays in the
+  dialog. On a Mac many keyboards send F6 only together with Fn.
 * Without the capability, the URL is shown as text.
 
 ## LogView

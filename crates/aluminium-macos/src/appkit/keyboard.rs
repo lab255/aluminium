@@ -457,6 +457,9 @@ impl Shared {
                 return native();
             }
             if let Some(id) = web.filter(|_| window.isKeyWindow()) {
+                if self.leaves_page(window, id, key, modifiers, modal.as_deref()) {
+                    return true;
+                }
                 remember_web_key(event, id, changes);
                 return native();
             }
@@ -511,6 +514,45 @@ impl Shared {
         }
         let pressed = Some((key, modifiers));
         self.type_into_modal(window, modal.as_deref(), event, pressed) || native()
+    }
+
+    /// F6 in the page of `id` is not the page's: it is the app's, or goes where
+    /// Tab goes from it, and with Shift to what is before it. Whether it did
+    /// either: a page that is all there is keeps the key.
+    fn leaves_page(
+        self: &Rc<Self>,
+        window: &NSWindow,
+        id: WidgetId,
+        key: Key,
+        modifiers: Modifiers,
+        modal: Option<&NSView>,
+    ) -> bool {
+        let shift_only = (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT;
+        if key != Key::F(6) || !shift_only {
+            return false;
+        }
+        if self.window_key(window, key, modifiers, modal) {
+            return true;
+        }
+        let forward = modifiers.is_empty();
+        self.leave(id, forward);
+        // At the end of AppKit's loop may be a view that is no control: round
+        // from there.
+        let in_page = || self.web_view_responder(window) == Some(id);
+        if in_page() || nothing_focused(window) {
+            let mut order = self.tab_order_around(window, id);
+            if let Some(modal) = modal {
+                order.drain(..self.position_of(modal, &order));
+            }
+            if let Some(at) = order.iter().position(|one| *one == id) {
+                order.rotate_left(at);
+            }
+            let moved = self.focus_first_of(window, &order, forward);
+            if let Some(page) = self.page_view(id).filter(|_| !moved) {
+                window.makeFirstResponder(Some(&page));
+            }
+        }
+        !in_page()
     }
 
     /// The web view holding the first responder of `window`, if any.
@@ -784,7 +826,7 @@ impl Shared {
     /// * the controls in a table's cells are not in it: those of the row
     ///   come first, then the loop goes on from the table;
     /// * nor is a log view, where Tab does not stop: the loop goes on from
-    ///   the control before it, or after it.
+    ///   the control before it, or after it. A web view is in it.
     pub(super) fn leave(&self, from: WidgetId, forward: bool) {
         let Some(window) = self.window_of(from) else {
             return;
@@ -822,11 +864,10 @@ impl Shared {
         }
         // On from there as AppKit does. The root view is in its loop, at the
         // end that is also the start.
-        let beside = if forward {
-            self.key_views_of(&order[..=at]).pop()
-        } else {
-            self.key_views_of(&order[at..]).into_iter().next()
-        };
+        let beside = self.page_view(from).or_else(|| match forward {
+            true => self.key_views_of(&order[..=at]).pop(),
+            false => self.key_views_of(&order[at..]).into_iter().next(),
+        });
         let Some(beside) = beside.or_else(|| window.initialFirstResponder()) else {
             return;
         };
@@ -835,6 +876,13 @@ impl Shared {
         } else {
             window.selectKeyViewPrecedingView(&beside);
         }
+    }
+
+    /// The view of `id`, if it is a web view.
+    fn page_view(&self, id: WidgetId) -> Option<Retained<NSView>> {
+        let st = self.state.borrow();
+        let entry = st.widgets.get(&id)?;
+        (entry.kind == WidgetKind::WebView).then(|| entry.view().retain())
     }
 
     /// Focus the first of `widgets` that can have the focus now, or the last
@@ -1091,4 +1139,11 @@ pub(super) fn is_command_key(event: &NSEvent) -> bool {
     event
         .modifierFlags()
         .contains(NSEventModifierFlags::Command)
+}
+
+/// Whether this key-down is F6, or Shift and F6.
+pub(super) fn is_f6(event: &NSEvent) -> bool {
+    key_of(event).is_some_and(|(key, modifiers)| {
+        key == Key::F(6) && (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT
+    })
 }

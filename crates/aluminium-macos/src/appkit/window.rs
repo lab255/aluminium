@@ -968,10 +968,12 @@ define_class!(
             if event.r#type() == NSEventType::KeyDown {
                 self.search_focus_for_key();
             }
-            // AppKit offers Command keys here before `sendEvent:`; other
-            // keys arrive here only from inside `sendEvent:`'s handling.
+            // AppKit offers Command keys here before `sendEvent:`. Function
+            // keys too, and a page would have F6 before it can lead out of
+            // it. Of other keys `sendEvent:` decides.
             let ours = event.r#type() == NSEventType::KeyDown
-                && super::keyboard::is_command_key(event)
+                && (super::keyboard::is_command_key(event)
+                    || (super::keyboard::is_f6(event) && self.web_focus().is_some()))
                 && (super::keyboard::is_web_resend(event) || !self.already_seen(event));
             match self.ivars().shared.upgrade().filter(|_| ours) {
                 Some(shared) => {

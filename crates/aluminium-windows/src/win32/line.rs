@@ -43,7 +43,7 @@ pub use crate::logic::{clamp_range, format_number, readable_on, step_number};
 /// The contract's table of who takes a key, and the buttons one clicks: the
 /// same for every content.
 pub use crate::logic::{
-    equivalent_button, focused_key, page_owns, role_button, FocusedKey, KeyButton,
+    equivalent_button, focused_key, next_part, page_owns, role_button, FocusedKey, KeyButton,
 };
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -519,15 +519,16 @@ impl Shell {
 
     /// A key comes to the page of `widget` in `window`, which has the focus.
     /// Whether the app has it, and the page does not get it: what it does
-    /// waits in the queue then.
+    /// waits in the queue then. `leaves`: it has a way out of the page, which
+    /// [`Content::untaken`] goes if the key is for nothing else.
     pub(super) fn page_key(
         &self,
         window: WindowId,
         widget: WidgetId,
-        key: Key,
-        modifiers: Modifiers,
+        (key, modifiers): (Key, Modifiers),
+        leaves: bool,
     ) -> bool {
-        super::keyboard::page_key(self.shared(), (window, widget), key, modifiers)
+        super::keyboard::page_key(self.shared(), (window, widget), (key, modifiers), leaves)
     }
 
     /// Ask for a turn, with nothing to tell.

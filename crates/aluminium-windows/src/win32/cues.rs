@@ -168,6 +168,8 @@ pub(super) fn hand_on(from: HWND, to: HWND) {
 pub(super) struct KeyPress<'a> {
     shared: &'a Shared,
     focus: HWND,
+    /// Where the key is used if this thread has no focus after it.
+    window: HWND,
     surfaces: SurfaceCounts,
     escape: bool,
     outer: Option<Did>,
@@ -179,14 +181,33 @@ impl<'a> KeyPress<'a> {
             return None;
         }
         Down::follow(shared, msg);
-        Some(KeyPress {
+        let escape = VIRTUAL_KEY(msg.wParam.0 as u16) == VK_ESCAPE;
+        Some(Self::new(shared, msg.hwnd, escape))
+    }
+
+    /// For a key whose message went to another program, a page's browser, as its
+    /// turn comes in `window`.
+    pub(super) fn begin(shared: &'a Shared, window: HWND, escape: bool) -> Self {
+        // What an earlier key closed is not this one's doing. Its repeats, if they
+        // come here, count as those of a key that went down elsewhere.
+        DOWN.set(Some(Down {
+            key: 0,
+            before: shared.core.surface_counts().closed,
+            closed: false,
+        }));
+        Self::new(shared, window, escape)
+    }
+
+    fn new(shared: &'a Shared, window: HWND, escape: bool) -> Self {
+        KeyPress {
             shared,
             // SAFETY: a plain query.
             focus: unsafe { GetFocus() },
+            window,
             surfaces: shared.core.surface_counts(),
-            escape: VIRTUAL_KEY(msg.wParam.0 as u16) == VK_ESCAPE,
+            escape,
             outer: KEY.replace(Some(Did::default())),
-        })
+        }
     }
 }
 
@@ -207,7 +228,12 @@ impl Drop for KeyPress<'_> {
         let moved = did.used || focus != self.focus;
         // Escape only ever closes (a search field, too).
         if opened || (moved && !closed && !self.escape) {
-            show(focus);
+            let at = if focus.is_invalid() {
+                self.window
+            } else {
+                focus
+            };
+            show(at);
         }
     }
 }

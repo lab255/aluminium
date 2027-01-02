@@ -17,12 +17,13 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use aluminium_core::protocol::WidgetId;
+use aluminium_core::protocol::{Key, Modifiers, WidgetId};
 
 use super::line::Shell;
 use super::procs::{guarded, panicked};
 use super::web_view::{self, hosts, Answered, Controller, PageHost, WebViews};
 use super::Win32Content;
+use crate::logic::next_part;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
@@ -32,7 +33,7 @@ use webview2_com::{
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{GetLastError, E_POINTER, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetAncestor, GetClientRect, GetWindowLongPtrW, IsChild, IsWindowVisible,
     KillTimer, RegisterClassW, SetTimer, SetWindowLongPtrW, CREATESTRUCTW, GA_ROOT, GWLP_USERDATA,
@@ -393,19 +394,30 @@ fn move_focus_requested(
     if reason != COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT && !previous {
         return;
     }
-    let Some((_, host, _)) = hosts(shared).into_iter().find(|h| h.0 == id) else {
+    if let Some(next) = beside(shared, id, previous) {
+        // SAFETY: a live event's arguments.
+        let _ = unsafe { args.SetHandled(true) };
+        super::widget_keys::go_to(shared, next, previous);
+    }
+}
+
+/// The stop that Tab goes to from the web view `id`, or Shift+Tab (`previous`).
+fn beside(shared: &Rc<Win32Content>, id: WidgetId, previous: bool) -> Option<HWND> {
+    let (_, host, _) = hosts(shared).into_iter().find(|h| h.0 == id)?;
+    // SAFETY: a plain query on a live window of this thread.
+    let root = unsafe { GetAncestor(host.hwnd, GA_ROOT) };
+    super::widget_keys::next_stop(shared, root, host.hwnd, previous)
+}
+
+/// The turn of a key for the page of `id` that is for nothing else
+/// ([`Shell::page_key`](super::line::Shell::page_key)): F6 leaves it.
+pub(super) fn untaken(shared: &Rc<Win32Content>, id: WidgetId, key: Key, modifiers: Modifiers) {
+    let Some(back) = next_part(key, modifiers) else {
         return;
     };
-    let host = host.hwnd;
-    // SAFETY: plain window-manager calls on live windows of this thread;
-    // the next tab stop is the one Tab would go to.
-    unsafe {
-        let root = GetAncestor(host, GA_ROOT);
-        if let Some(next) = super::widget_keys::next_stop(shared, root, host, previous) {
-            let _ = args.SetHandled(true);
-            super::table::head::entering(shared, next, previous);
-            let _ = SetFocus(Some(next));
-        }
+    if let Some(next) = beside(shared, id, back) {
+        super::cues::show(next);
+        super::widget_keys::go_to(shared, next, back);
     }
 }
 
@@ -444,7 +456,9 @@ fn key(shared: &Rc<Win32Content>, id: WidgetId, args: ICoreWebView2AcceleratorKe
         st.ok().and_then(|st| Some(st.widgets.get(&id.0)?.window))
     };
     if let (Ok(()), Some((key, modifiers)), Some(window)) = (read, pressed, window) {
-        if shared.shell.page_key(window, id, key, modifiers) {
+        let leaves =
+            next_part(key, modifiers).is_some_and(|back| beside(shared, id, back).is_some());
+        if (shared.shell).page_key(window, id, (key, modifiers), leaves) {
             // SAFETY: as above.
             let _ = unsafe { args.SetHandled(true) };
         }
