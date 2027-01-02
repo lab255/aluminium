@@ -7,6 +7,7 @@
 use aluminium_core::protocol::{Appearance, FocusRingVisibility, Rect, WidgetId};
 use aluminium_winui::WinUiTestDriver;
 use windows::core::w;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F10, VK_SHIFT};
 
 use super::driver_cases::settle;
 use super::menu_cases::shown;
@@ -28,6 +29,11 @@ impl Rings for WinUiTestDriver {
         WinUiTestDriver::in_window(self, id).expect("a widget")
     }
     fn key(&mut self, key: Key, modifiers: Modifiers) {
+        // Windows has F10 as a system key, which the driver's is not, and XAML
+        // asks for a menu with no other.
+        if (key, modifiers) == (Key::F(10), Modifiers::SHIFT) {
+            return desk::key_with(VK_F10, Some(VK_SHIFT));
+        }
         self.key_press(MAIN, key, modifiers).expect("the key");
     }
     fn menu_is_open(&self) -> bool {
