@@ -11,7 +11,11 @@ use aluminium_core::protocol::{WidgetId, WidgetKind, WindowId};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
-use windows::Win32::UI::WindowsAndMessaging::{GetParent, SetWindowTextW};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetParent, SetWindowPos, SetWindowTextW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+};
 
 use super::driver::Win32TestDriver;
 use super::tests::{nth, screen_rect, serial, start, window, SETTLE};
@@ -1006,6 +1010,50 @@ fn a_themed_text_field_is_32_high_with_a_bottom_stroke() {
             (r, g, b)
         );
     }
+}
+
+/// The place of a text field is its drawn box, as the core set it, and the
+/// driver says so only while the editor's window is where the box has it. What
+/// UI Automation gives as the field's place is that window: within the box's
+/// border, a point less at the top and two at the bottom.
+#[test]
+fn a_themed_text_field_is_placed_as_its_box() {
+    let _serial = serial();
+    let view = || {
+        Column::new()
+            .padding(20.0)
+            .child(TextInput::new().a11y_label("Name").width(200.0))
+            .into()
+    };
+    everywhere(view, |driver, what| {
+        let scale = driver.window_scale(W);
+        let id = nth(driver, WidgetKind::TextInput, 0);
+        let height = |driver: &Win32TestDriver| driver.native_frame(id).unwrap().height;
+        assert!((height(driver) - 32.0).abs() < 0.01, "{what}");
+        let editor = driver.hwnd(id).unwrap();
+        let was = screen_rect(editor);
+        // SAFETY: plain COM calls on a live window of this thread.
+        let told = unsafe {
+            let client: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+            let element = client.ElementFromHandle(editor).unwrap();
+            element.CurrentBoundingRectangle().unwrap()
+        };
+        assert_eq!(told, was, "{what}");
+        let border = |points: f32| (points * scale).round() as i32;
+        let want = (32.0 * scale).round() as i32 - border(1.0) - border(2.0);
+        assert_eq!(was.bottom - was.top, want, "{what}");
+        // A pixel less, and it is no longer where the box has it.
+        let size = |less: i32| {
+            let (width, height) = (was.right - was.left, was.bottom - was.top - less);
+            let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+            // SAFETY: a plain call on a live window of this thread.
+            unsafe { SetWindowPos(editor, None, 0, 0, width, height, flags) }.unwrap();
+        };
+        size(1);
+        assert!(height(driver) < 30.0, "{what}: {}", height(driver));
+        size(0);
+    });
 }
 
 /// R5-W11: a native text field has Fluent's drawn frame, not the classic

@@ -17,28 +17,6 @@ pub struct Head {
     pub gap: Option<usize>,
 }
 
-/// Whether the keyboard has something to do in the header.
-pub fn takes_keys(table: &TableState) -> bool {
-    let model = table.model.as_ref().filter(|model| model.header);
-    model.is_some_and(|model| model.columns.iter().any(|column| column.sortable))
-}
-
-/// The column that the keyboard begins with: the sorted one, or the first.
-pub fn first(table: &TableState) -> usize {
-    let sort = table.model.as_ref().and_then(|model| model.sort);
-    sort.and_then(|sort| table.column_at(sort.column))
-        .unwrap_or(0)
-}
-
-/// How far sideways the table has to be for column `index` to show, or as much of it
-/// as there is room for.
-pub fn shown_at(table: &TableState, index: usize) -> f64 {
-    let left: f64 = (0..index).map(|i| f64::from(table.width_of(i))).sum();
-    let right = left + f64::from(table.width_of(index));
-    let (now, width) = (table.sideways(), table.viewport().0);
-    now.max(right - width).min(left)
-}
-
 /// Before which column a title that is let go at `x` of the view would go.
 pub fn gap_at(table: &TableState, x: f64) -> usize {
     let x = x + table.sideways();
@@ -101,8 +79,8 @@ pub fn fitted(
 mod tests {
     use super::*;
     use aluminium_core::protocol::{
-        ColumnId, HeuristicMeasurer, Mutation, RowEdit, RowId, SortDirection, TableCell,
-        TableColumnSpec, TableModel, TableRow, TableSort, WidgetId,
+        ColumnId, HeuristicMeasurer, Mutation, RowEdit, RowId, TableCell, TableColumnSpec,
+        TableModel, TableRow, WidgetId,
     };
     use aluminium_core::rows::TablePolicy;
     use aluminium_windows::table_rules;
@@ -125,31 +103,6 @@ mod tests {
         let mut model = t.model.clone().unwrap();
         change(&mut model);
         t.set_model(ID, model);
-    }
-
-    #[test]
-    fn the_keyboard_has_a_header_that_sorts() {
-        let mut t = table();
-        assert!(!takes_keys(&t));
-        change(&mut t, |model| model.columns[1].sortable = true);
-        assert!(takes_keys(&t));
-        assert_eq!(first(&t), 0);
-        let sort = TableSort::new(ColumnId(2), SortDirection::Ascending);
-        change(&mut t, |model| model.sort = Some(sort));
-        assert_eq!(first(&t), 1);
-        change(&mut t, |model| model.header = false);
-        assert!(!takes_keys(&t));
-    }
-
-    #[test]
-    fn a_column_is_shown_with_as_little_scrolling_as_it_takes() {
-        let mut t = table();
-        assert_eq!([0, 1, 2].map(|i| shown_at(&t, i)), [0.0, 0.0, 100.0]);
-        t.scroll_sideways_to(70.0);
-        assert_eq!([0, 1, 2].map(|i| shown_at(&t, i)), [0.0, 70.0, 100.0]);
-        // No room for all of it: from its beginning.
-        t.set_viewport(120.0, 100.0);
-        assert_eq!(shown_at(&t, 2), 150.0);
     }
 
     #[test]

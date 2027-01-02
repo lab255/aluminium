@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
@@ -112,6 +113,53 @@ fn alerts_from_one_handler_show_one_at_a_time_in_request_order() {
     driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
     driver.pump(SETTLE * 6);
     assert_eq!(*results.borrow(), [Some(0), Some(1), Some(2)]);
+}
+
+/// An app that asks twice: the second alert opens from the first one's
+/// answer. Each has the answer armed for it, whichever way that is given,
+/// and both are in when `pump` returns, also when its time was up before
+/// the first was even open (a busy machine).
+#[test]
+fn an_alert_opened_by_an_answer_has_its_own_answer_in_time() {
+    let _serial = serial();
+    let results = Rc::new(RefCell::new(Vec::new()));
+    let app = {
+        let results = results.clone();
+        App::new().window(
+            Window::new("Twice", move || {
+                let results = results.clone();
+                Button::new("Ask")
+                    .on_click(move || {
+                        let results = results.clone();
+                        show_alert(options(true), move |first| {
+                            results.borrow_mut().push(("first", first));
+                            let results = results.clone();
+                            show_alert(options(true), move |second| {
+                                results.borrow_mut().push(("second", second));
+                            });
+                        });
+                    })
+                    .into()
+            })
+            .size(300.0, 160.0),
+        )
+    };
+    let mut driver = start(app);
+    for (first, second) in [
+        (Some(0), None),
+        (None, Some(0)),
+        (Some(1), Some(0)),
+        (None, None),
+    ] {
+        driver.respond_to_next_alert(first);
+        driver.respond_to_next_alert(second);
+        driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+        driver.pump(Duration::ZERO);
+        // Dismissed is the Cancel button, the third.
+        let expected = [("first", first.or(Some(2))), ("second", second.or(Some(2)))];
+        assert_eq!(results.take(), expected);
+    }
+    assert!(driver.take_error().is_none());
 }
 
 #[test]
@@ -665,6 +713,7 @@ super::tests::with_task_dialogs_too!(
     an_alert_reports_the_pressed_button_once,
     dismissing_chooses_the_cancel_button_or_reports_none,
     alerts_from_one_handler_show_one_at_a_time_in_request_order,
+    an_alert_opened_by_an_answer_has_its_own_answer_in_time,
     an_alert_whose_window_closed_first_never_opens_or_reports,
     a_modal_alert_completes_and_enables_the_other_windows_again,
     a_window_opened_under_a_modal_alert_is_disabled_until_it_closes,

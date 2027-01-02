@@ -1,5 +1,11 @@
 //! A finger on what scrolls: real touches (`InjectTouchInput`) in the middle of it.
+//!
+//! All of them are here, so that they come after the cases of menus: once the machine has
+//! had a finger, an open native menu can leave the keys that a test sends it at once. A
+//! user's, a moment later, it takes.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use aluminium_core::components::content::{
@@ -9,9 +15,12 @@ use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Event, WidgetId, WidgetKind, WindowId};
 
+use super::drawn_alert::parts_of;
 use super::driver::Win32TestDriver;
-use super::tests::{nth, screen_rect, serial, start, window};
-use super::tests_drawn_menus::to_front;
+use super::tests::{nth, screen_rect, serial, start, window, SETTLE};
+use super::tests_drawn_alerts::{alive, ask, launch, save, wait};
+use super::tests_drawn_menus::{centre, open_menu, shown, to_front};
+use crate::alert_layout::Area;
 
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::UI::Controls::{EM_GETFIRSTVISIBLELINE, EM_GETSEL};
@@ -25,7 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 /// How long a window is up before a finger comes.
-pub(super) const OPEN: Duration = Duration::from_secs(1);
+const OPEN: Duration = Duration::from_secs(1);
 
 /// The window in front, where there is room on the screen for every pull: a touch beyond
 /// its edge is refused. And up for a while: Windows does not always ask a window that has
@@ -88,11 +97,11 @@ fn finger(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32), steps: i32,
     driver.run_for(Duration::from_millis(600));
 }
 
-pub(super) fn pull(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32)) {
+fn pull(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32)) {
     finger(driver, from, by, 12, false);
 }
 
-pub(super) fn middle(hwnd: HWND) -> POINT {
+fn middle(hwnd: HWND) -> POINT {
     let r = screen_rect(hwnd);
     POINT {
         x: (r.left + r.right) / 2,
@@ -100,7 +109,7 @@ pub(super) fn middle(hwnd: HWND) -> POINT {
     }
 }
 
-pub(super) fn tap(driver: &mut Win32TestDriver, at: POINT) {
+fn tap(driver: &mut Win32TestDriver, at: POINT) {
     pull(driver, at, (0, 0));
 }
 
@@ -483,4 +492,65 @@ fn a_finger_pulls_wide_columns_sideways() {
     pull(&mut driver, from, (-120, 0));
     let to = super::table::tests::sideways(&driver, table);
     assert!(to >= 60.0, "{to}");
+}
+
+/// A finger scrolls it, and a pull chooses nothing and leaves it open. A tap chooses.
+#[test]
+fn a_finger_scrolls_a_menu_taller_than_the_screen() {
+    let _serial = serial();
+    let log = Rc::new(RefCell::new(Vec::<String>::new()));
+    let l = log.clone();
+    let mut driver = start(window(move || {
+        let l = l.clone();
+        Surface::new()
+            .padding(8.0)
+            .child(Text::new("row"))
+            .context_menu(move || {
+                (0..100).fold(Menu::new(""), |menu, i| {
+                    let l = l.clone();
+                    menu.item(MenuItem::new(format!("Item {i}"), move || {
+                        l.borrow_mut().push(i.to_string())
+                    }))
+                })
+            })
+            .into()
+    }));
+    to_front(&mut driver);
+    open_menu(&mut driver);
+    let (x, y) = centre(shown(&driver)[0].area);
+    let at = POINT { x, y };
+    driver.run_for(OPEN);
+    pull(&mut driver, at, (0, -120));
+    let menu = shown(&driver).first().cloned().expect("it is still open");
+    assert!(menu.scroll >= 60, "{menu:?}");
+    assert!(log.borrow().is_empty());
+    let under = |(_, r): &&(String, Area)| y >= r.y && y < r.bottom();
+    let (item, _) = menu.rows.iter().find(under).expect("an item").clone();
+    tap(&mut driver, at);
+    assert!(shown(&driver).is_empty());
+    assert_eq!(*log.borrow(), [item.trim_start_matches("Item ")]);
+}
+
+/// An alert drawn in a window too short for it scrolls, and nothing is pressed.
+#[test]
+fn a_finger_scrolls_an_alert_in_a_short_window() {
+    let _serial = serial();
+    let (mut driver, answers, _) = launch(WindowAppearance::Light);
+    driver.resize_window(WindowId(1), 320.0, 180.0).unwrap();
+    driver.pump(SETTLE);
+    let long = save()
+        .message("Your changes will be lost if you don't save them. ".repeat(3))
+        .suppression(AlertSuppression::new("Don't ask again"));
+    let popup = ask(&mut driver, long).expect("drawn");
+    let shared = driver.session().shared.clone();
+    let (layout, parts) = parts_of(&shared, popup).unwrap();
+    assert!(layout.overflow > 0, "{layout:?}");
+    driver.run_for(OPEN);
+    pull(&mut driver, middle(parts[1]), (0, -60));
+    let (pulled, _) = parts_of(&shared, popup).unwrap();
+    assert!(pulled.title.y < layout.title.y, "{pulled:?}");
+    assert!(alive(popup));
+    assert!(answers.borrow().is_empty());
+    driver.respond_to_next_alert(Some(2));
+    wait(&mut driver, &answers, 1);
 }

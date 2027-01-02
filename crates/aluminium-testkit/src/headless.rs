@@ -2,6 +2,7 @@
 //! backend. Every batch it applies is checked against the contract (frames
 //! after creates, leaf-first destroys, no unknown ids).
 
+use crate::a11y::{A11yNode, AttrValue};
 use crate::scenario::{
     refuse_if_disabled, AlertResponse, Field, Input, ScenarioTarget, WindowAction,
 };
@@ -10,7 +11,8 @@ use aluminium_core::headless::{FakeWidget, HeadlessUi};
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
 use aluminium_core::metrics::ScrollMetrics;
 use aluminium_core::{
-    App, ButtonRole, Event, HeuristicMeasurer, Key, Modifiers, WidgetId, WidgetKind, WindowId,
+    App, ButtonRole, Event, HeuristicMeasurer, Key, Modifiers, NativeParent, WidgetId, WidgetKind,
+    WindowId,
 };
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -466,6 +468,8 @@ pub fn tree_of(ui: &HeadlessUi) -> Tree {
                 clickable: w.clickable,
                 context_menu: w.context_menu,
                 button_role: w.button_role,
+                role: w.role(),
+                presentational: w.is_presentational(),
                 a11y_label: w.a11y_label.clone(),
                 state: snapshot_in(ui, *id),
             })
@@ -801,6 +805,14 @@ impl ScenarioTarget for HeadlessTarget {
         aluminium_core::inspect::BackendTestDriver::table_selection(&self.ui, id)
     }
 
+    fn table_room(&self, id: WidgetId) -> Result<f32, String> {
+        Ok(self.window_frame(id)?.1.height - self.table_header(id)?)
+    }
+
+    fn return_key(&self) -> aluminium_core::theme::ReturnKey {
+        self.ui.core().return_key()
+    }
+
     fn table_rows_in_view(&self, id: WidgetId) -> Result<Vec<u32>, String> {
         if !self.ui.has_table(id) {
             return Err(format!("{id} is not a table"));
@@ -946,6 +958,14 @@ impl ScenarioTarget for HeadlessTarget {
         Ok(self.ui.a11y_tree())
     }
 
+    fn element(&self, id: WidgetId) -> Result<Option<A11yNode>, String> {
+        Ok(Some(self.element_of(id, self.widget(id)?)))
+    }
+
+    fn reference(&self, id: WidgetId) -> Option<&FakeWidget> {
+        self.ui.widgets.get(&id)
+    }
+
     fn read_field(&self, id: WidgetId, field: Field) -> Result<Option<String>, String> {
         let w = self.widget(id)?;
         Ok(field_of(
@@ -967,6 +987,69 @@ impl ScenarioTarget for HeadlessTarget {
 }
 
 impl HeadlessTarget {
+    /// What assistive technology is told of widget `w`, a control that is
+    /// drawn on a surface: `a11y_tree`'s line for it, called by the text in it
+    /// where the app gave it no name.
+    fn element_of(&self, id: WidgetId, w: &FakeWidget) -> A11yNode {
+        let named = w.accessible_name().map(str::to_owned);
+        let mut attrs = std::collections::BTreeMap::new();
+        let mut flags = Vec::new();
+        let mut put = |key: &str, value| attrs.insert(key.to_string(), value);
+        match w.value_kind() {
+            WidgetKind::ProgressBar if w.indeterminate => {
+                put("value", AttrValue::Bare("indeterminate".to_string()));
+            }
+            WidgetKind::Slider | WidgetKind::NumberInput | WidgetKind::ProgressBar => {
+                let value = w.wave6.range.as_ref().map_or(w.value, |range| range.value);
+                put("value", AttrValue::Bare(value.to_string()));
+            }
+            WidgetKind::Select | WidgetKind::RadioGroup => {
+                let item = w.items.get(w.selected).cloned().unwrap_or_default();
+                put("selected", AttrValue::Text(item));
+            }
+            WidgetKind::Checkbox | WidgetKind::Switch if w.checked => flags.push("checked"),
+            _ => {}
+        }
+        if !w.enabled {
+            flags.push("disabled");
+        }
+        A11yNode {
+            role: w.role().name().to_string(),
+            name: named.or_else(|| w.clickable.then(|| self.text_in(id))),
+            attrs,
+            flags: flags.into_iter().map(str::to_string).collect(),
+            children: Vec::new(),
+        }
+    }
+
+    /// The text that shows in surface `id`, in order.
+    fn text_in(&self, id: WidgetId) -> String {
+        let mut texts = Vec::new();
+        for child in self.ui.native_children(NativeParent::SurfaceContent(id)) {
+            let w = &self.ui.widgets[&child];
+            match w.kind {
+                _ if w.hidden => {}
+                WidgetKind::Label => texts.push(w.text.clone()),
+                WidgetKind::Surface => texts.push(self.text_in(child)),
+                _ => {}
+            }
+        }
+        texts.retain(|text| !text.is_empty());
+        texts.join(" ")
+    }
+
+    /// The height of table `id`'s header in the theme there.
+    pub(crate) fn table_header(&self, id: WidgetId) -> Result<f32, String> {
+        use aluminium_core::theme::{table_header_height, TextRole, ThemePlace};
+        if !self.ui.has_table(id) {
+            return Err(format!("{id} is not a table"));
+        }
+        let theme = self.ui.core().theme_at(ThemePlace::Widget(id));
+        let theme = theme.ok_or_else(|| format!("no theme at {id}"))?;
+        let body = theme.type_style(TextRole::Body);
+        Ok(table_header_height(theme.theme(), &body))
+    }
+
     fn text_input(&self, id: WidgetId) -> Result<&FakeWidget, String> {
         let w = self.widget(id)?;
         refuse_if_disabled(id, w.enabled, &NativeAction::Focus)?;

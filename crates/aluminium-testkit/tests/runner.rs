@@ -481,6 +481,29 @@ fn a_click_on_a_label_inside_a_clickable_surface_reaches_the_surface() {
     run(&scenario, &mut RecordingTarget::new(scenario.app())).expect("recorder");
 }
 
+/// The options of a drawn radio group are no elements of their own to assistive
+/// technology, and a user still clicks one.
+#[test]
+fn a_choice_in_a_drawn_radio_group_clicks_its_option() {
+    use aluminium_core::theme::{ControlStyle, ThemeScope};
+    fn app() -> App {
+        App::new().window(Window::new("w", || {
+            let size = signal(0usize);
+            let group = RadioGroup::new(["Small", "Medium", "Large"]).bind(size);
+            let size = Text::dynamic(move || format!("size {}", size.get()));
+            let all = Column::new().child(group).child(size);
+            ThemeScope::control_style(ControlStyle::Themed, all).into()
+        }))
+    }
+    let scenario = Scenario::new("drawn-radio-group", app)
+        .select(Locator::nth(WidgetKind::RadioGroup, 0), 2)
+        .expect_shown("size 2")
+        .select(Locator::nth(WidgetKind::RadioGroup, 0), 1)
+        .expect_shown("size 1");
+    run(&scenario, &mut HeadlessTarget::new(scenario.app())).expect("headless");
+    run(&scenario, &mut RecordingTarget::new(scenario.app())).expect("recorder");
+}
+
 #[test]
 fn a_toggle_on_a_themed_checkbox_clicks_its_surface() {
     // A themed checkbox: a clickable surface that flips on click, with its

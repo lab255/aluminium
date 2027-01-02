@@ -14,6 +14,7 @@
 //! | Inherent method on the driver | Used for |
 //! |---|---|
 //! | `fn a11y_tree(&self) -> String` | [`Step::A11y`](crate::Step::A11y): the platform tree in the [`crate::a11y`] format |
+//! | `fn a11y_element(&self, id: WidgetId) -> String` | what a drawn control is to assistive technology: its line of that tree, with the name it gives the control |
 //! | `fn key_press(&mut self, window: WindowId, key: Key, modifiers: Modifiers)` | [`Step::Key`](crate::Step::Key), through the platform's key event delivery |
 //! | `fn compose_text(&mut self, id: WidgetId, text: &str)` | [`Step::Compose`](crate::Step::Compose): set marked text through the input method path |
 //! | `fn commit_composition(&mut self, id: WidgetId, text: &str)` | [`Step::CommitComposition`](crate::Step::CommitComposition) |
@@ -30,7 +31,7 @@
 //! | `fn button_style(&self, id: WidgetId) -> Option<ButtonStyle>` | [`Field::ButtonStyle`] |
 //! | `fn indeterminate(&self, id: WidgetId) -> Option<bool>` | [`Field::Indeterminate`] |
 //! | `fn opacity(&self, id: WidgetId) -> Option<f64>` | [`Field::Opacity`] (or `f32`) |
-//! | `fn scroll_bars(&self, id: WidgetId) -> Option<ScrollBars>` | [`Field::ScrollBars`] (only for a backend that honours `Overlay` or `Classic`) |
+//! | `fn scroll_bars(&self, id: WidgetId) -> Option<ScrollBars>` | [`Field::ScrollBars`] (asked for the presentations that the backend honours) |
 //! | `fn type_in_toolbar_search(&mut self, window: WindowId, item: ToolbarItemId, text: &str) -> Result<(), String>` | [`Step::TypeInToolbarSearch`](crate::Step::TypeInToolbarSearch) on a native toolbar (through the `by_name!` adapter) |
 //!
 //! The readback hooks return `None` when the property does not apply to
@@ -71,6 +72,10 @@ use std::path::PathBuf;
 
 /// The fallbacks: each refuses, naming the method the driver lacks.
 pub trait DriverHooks {
+    fn a11y_element(&self, id: WidgetId) -> Result<String, String> {
+        let _ = id;
+        Err(missing("a11y_element(&self, WidgetId) -> String"))
+    }
     fn a11y_tree(&self) -> Result<String, String> {
         Err(missing("a11y_tree(&self) -> String"))
     }
@@ -570,6 +575,19 @@ macro_rules! hooked_methods {
             use $crate::native::hooks::DriverHooks as _;
             use $crate::native::hooks::HookOutput as _;
             self.$inner.a11y_tree().into_hook()
+        }
+
+        fn accessibility_element(
+            &self,
+            id: aluminium_core::WidgetId,
+        ) -> Result<Option<String>, String> {
+            #[allow(unused_imports)]
+            use $crate::native::hooks::DriverHooks as _;
+            use $crate::native::hooks::HookOutput as _;
+            match self.$inner.a11y_element(id).into_hook() {
+                Err(why) if $crate::native::hooks::missing_hook_name(&why).is_some() => Ok(None),
+                line => line.map(Some),
+            }
         }
 
         fn window_scale(&self, window: aluminium_core::WindowId) -> f32 {

@@ -146,6 +146,12 @@ define_class!(
     /// A search item's field. `beginSearchInteraction` sends it
     /// `selectText:` when its animation ends, which would take the focus
     /// from whatever the app or the user focused in the meantime.
+    ///
+    /// The other way round, a narrow toolbar (macOS 26) shows an empty field
+    /// without the focus as a button, and the focus opens it again; but as
+    /// it opens, or while it was still closing, its layout hides the field
+    /// for a moment, which takes the focus from it. What the app asked for
+    /// then stands ([`ToolbarSearchField::lost_focus`]).
     struct ToolbarSearchField;
 
     impl ToolbarSearchField {
@@ -161,13 +167,110 @@ define_class!(
                 let _: () = unsafe { msg_send![super(self), selectText: sender] };
             }
         }
+
+        // SAFETY: overrides NSTextField's method with the same signature.
+        #[unsafe(method(textDidEndEditing:))]
+        fn text_did_end_editing(&self, notification: &NSNotification) {
+            // Before the delegate hears of it, which then finds the search
+            // going on and leaves the item where it is (`conceal`).
+            self.lost_focus(notification);
+            // SAFETY: the superclass implementation, same argument.
+            let _: () = unsafe { msg_send![super(self), textDidEndEditing: notification] };
+        }
+
+        /// See [`ToolbarSearchField::lost_focus`].
+        #[unsafe(method(aluFocusAgain:))]
+        fn alu_focus_again(&self, _: Option<&AnyObject>) {
+            if !self.take_focus_back() && self.currentEditor().is_none() {
+                if let Some(window) = self.asked() {
+                    window.search_focus_over();
+                }
+                // `conceal_now` may have waited for this.
+                // SAFETY: NSTextField's property, an object or nil.
+                let delegate: Option<Retained<AnyObject>> = unsafe { msg_send![self, delegate] };
+                if let Some(toolbar) = delegate.and_then(|d| d.downcast::<ToolbarDelegate>().ok()) {
+                    toolbar.conceal();
+                }
+            }
+        }
     }
 );
 
 impl ToolbarSearchField {
+    /// The editing ends. If the toolbar hid the field while the app's focus
+    /// of it (`focus_search`) stands, the focus comes back: on the run
+    /// loop's next turn, as AppKit is in the middle of a layout, or with a
+    /// key before that (`AluWindow::search_focus_for_key`). Otherwise
+    /// somebody wanted it so, and the app's focus is history.
+    fn lost_focus(&self, notification: &NSNotification) {
+        let Some(window) = self.asked() else {
+            return;
+        };
+        if !self.isHiddenOrHasHiddenAncestor() {
+            window.search_focus_over();
+            return;
+        }
+        let editor = notification
+            .object()
+            .and_then(|editor| editor.downcast::<NSTextView>().ok());
+        window.search_focus_away(editor.map(|editor| editor.selectedRange()));
+        // SAFETY: the method is defined on this class and takes an object or
+        // nil; the run loop retains this until then.
+        unsafe {
+            let _: () = msg_send![
+                self,
+                performSelector: sel!(aluFocusAgain:),
+                withObject: None::<&AnyObject>,
+                afterDelay: 0.0f64
+            ];
+        }
+    }
+
+    /// Whether the field has the focus again.
+    fn take_focus_back(&self) -> bool {
+        let Some(window) = self.asked().filter(|_| self.still_asked()) else {
+            return false;
+        };
+        let back = window.makeFirstResponder(Some(self));
+        let selected = window.search_focus_back();
+        let editor = self.currentEditor();
+        if let (Some(selected), Some(editor)) = (selected, editor) {
+            // What was typed so far is not selected, for the next key to
+            // replace.
+            if selected.location + selected.length <= editor.string().length() {
+                editor.setSelectedRange(selected);
+            }
+        }
+        back
+    }
+
+    /// The window, if the app's wish for the focus to be here stands.
+    fn asked(&self) -> Option<Retained<super::window::AluWindow>> {
+        self.window()
+            .and_then(|window| window.downcast::<super::window::AluWindow>().ok())
+            .filter(|window| window.search_focus_stands(self))
+    }
+
+    /// The same once the focus is gone: nothing else has it since.
+    fn still_asked(&self) -> bool {
+        let free = self.window().is_some_and(|window| {
+            window
+                .firstResponder()
+                .is_none_or(|r| std::ptr::eq(Retained::as_ptr(&r).cast(), &*window))
+        });
+        free && self.isEnabled() && self.asked().is_some()
+    }
+
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         // SAFETY: NSView's plain initializer.
         unsafe { msg_send![Self::alloc(mtm), init] }
+    }
+}
+
+/// Give the focus back to the search field `field` now, if it is due there.
+pub(super) fn take_focus_back(field: &NSView) {
+    if let Some(field) = field.downcast_ref::<ToolbarSearchField>() {
+        field.take_focus_back();
     }
 }
 
@@ -472,6 +575,13 @@ impl ToolbarDelegate {
     pub(super) fn set_covered(&self, covered: Option<ModalToolbar>) {
         if self.ivars().covered.replace(covered) == covered {
             return;
+        }
+        if covered.is_some() {
+            let shared = self.ivars().shared.upgrade();
+            let window = shared.and_then(|shared| shared.native_window(self.ivars().window));
+            if let Some(ours) = window.and_then(|w| w.downcast::<super::window::AluWindow>().ok()) {
+                ours.search_focus_over();
+            }
         }
         for item in self.model() {
             if let Some(native) = self.native_item(item.id) {
@@ -1316,10 +1426,15 @@ impl ToolbarDelegate {
             return;
         };
         // Moving an item ends the editing in its field: wait for the end
-        // of that.
+        // of that. So it does for a field about to take the focus back,
+        // which comes here again if it does not.
         let editing = self.model().iter().any(|i| {
             self.search_item_of(i.id)
-                .is_some_and(|item| item.searchField().currentEditor().is_some())
+                .map(|item| item.searchField())
+                .is_some_and(|field| {
+                    let ours = field.downcast_ref::<ToolbarSearchField>();
+                    field.currentEditor().is_some() || ours.is_some_and(|f| f.still_asked())
+                })
         });
         if editing {
             return;
@@ -1350,8 +1465,9 @@ impl ToolbarDelegate {
     /// as it makes its window key, and focus never activates. It is not
     /// used otherwise because it focuses the field again when its animation
     /// ends, about 0.2 s later; [`ToolbarSearchField`] stops that from
-    /// undoing a later choice. An id that is not a search item, or whose
-    /// item is disabled, is ignored.
+    /// undoing a later choice. The field also takes the focus back if the
+    /// toolbar's layout ends it while the field opens. An id that is not a
+    /// search item, or whose item is disabled, is ignored.
     fn focus_search(&self, id: ToolbarItemId) {
         let Some(item) = self.search_item_of(id) else {
             return;
@@ -1372,7 +1488,7 @@ impl ToolbarDelegate {
         let field = item.searchField();
         let ours = window.downcast_ref::<super::window::AluWindow>();
         if let Some(ours) = ours {
-            ours.search_reveal_over();
+            ours.search_focus_asked(field.clone().into_super().into_super().into_super());
         }
         if field.window().is_none() {
             if let Some(toolbar) = window.toolbar() {
@@ -1381,7 +1497,7 @@ impl ToolbarDelegate {
         }
         if (field.window().is_none() || REVEAL_ALWAYS.get()) && window.isKeyWindow() {
             if let Some(ours) = ours {
-                ours.search_reveal_began(field.clone().into_super().into_super().into_super());
+                ours.search_reveal_began();
             }
             item.beginSearchInteraction();
         }

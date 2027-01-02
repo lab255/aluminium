@@ -287,7 +287,7 @@ pub(super) fn spot(driver: &Win32TestDriver, level: usize, title: &str) -> (i32,
 }
 
 /// Open the row's menu with a click of the right button.
-fn open_menu(driver: &mut Win32TestDriver) {
+pub(super) fn open_menu(driver: &mut Win32TestDriver) {
     let at = area_of(row(driver));
     right_click_at(driver, (at.x + 6, at.y + 6));
     until(driver, "the menu opens", |d| shown(d).len() == 1);
@@ -1173,43 +1173,6 @@ fn a_menu_taller_than_the_screen_scrolls() {
     assert_inside(last, end.area);
     tap(&mut driver, VK_RETURN);
     assert_eq!(*log.borrow(), ["99"]);
-}
-
-/// A finger scrolls it, and a pull chooses nothing and leaves it open. A tap chooses.
-#[test]
-fn a_finger_scrolls_a_menu_taller_than_the_screen() {
-    let _serial = serial();
-    let log = Log::default();
-    let l = log.clone();
-    let mut driver = start(super::tests::window(move || {
-        let l = l.clone();
-        Surface::new()
-            .padding(8.0)
-            .child(Text::new("row"))
-            .context_menu(move || {
-                (0..100).fold(Menu::new(""), |menu, i| {
-                    let l = l.clone();
-                    menu.item(MenuItem::new(format!("Item {i}"), move || {
-                        l.borrow_mut().push(i.to_string())
-                    }))
-                })
-            })
-            .into()
-    }));
-    to_front(&mut driver);
-    open_menu(&mut driver);
-    let (x, y) = centre(shown(&driver)[0].area);
-    let at = windows::Win32::Foundation::POINT { x, y };
-    driver.run_for(super::tests_touch::OPEN);
-    super::tests_touch::pull(&mut driver, at, (0, -120));
-    let menu = shown(&driver).first().cloned().expect("it is still open");
-    assert!(menu.scroll >= 60, "{menu:?}");
-    assert!(log.borrow().is_empty());
-    let under = |(_, r): &&(String, Area)| y >= r.y && y < r.bottom();
-    let (item, _) = menu.rows.iter().find(under).expect("an item").clone();
-    super::tests_touch::tap(&mut driver, at);
-    assert!(shown(&driver).is_empty());
-    assert_eq!(*log.borrow(), [item.trim_start_matches("Item ")]);
 }
 
 /// The menu is drawn at its window's scale.
