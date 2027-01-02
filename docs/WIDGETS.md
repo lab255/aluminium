@@ -1839,6 +1839,12 @@ WebView::new("https://example.com")
   that scrolls) it has its default one. `.width(..)`, `.height(..)` and the
   minimums override either
   ([Views that fill their space](#shared-chainable-methods)).
+* While the page has the keyboard, what one types and edits with is the
+  page's, and so are Space and Return. Other keys are first your app's enabled
+  shortcuts, its `Cancel` button's Escape and the menu bar's. The page gets
+  those that your app has no use for. On macOS the page comes first, except for
+  shortcuts with Command, and your app gets what the page leaves
+  ([Keys](BACKEND_CONTRACT.md#web-views)).
 * Without the capability, the URL is shown as text.
 
 ## LogView

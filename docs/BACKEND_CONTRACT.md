@@ -692,6 +692,8 @@ consumes it ends dispatch. "Plain" means no modifiers.
      control: see "Who owns Return" after step 4.
    * Sliders, selects and radio groups consume the arrows, Home, End, Page
      Up/Down and Space for their own adjustment.
+   * A web page gets what one types and edits with, Space and Return: see
+     "Keys" in [Web views](#web-views).
 3. **Key equivalents.** The first visible, enabled button in document order
    whose `KeyEquivalent` matches the key and modifiers exactly emits
    `Clicked`. With `surface_key_equivalents`, a visible, enabled, clickable
@@ -2834,6 +2836,29 @@ Without it, the core shows the URL as a label.
   web view takes the focus away from its page. Web Inspector
   requires iOS 16.4 or later, the `web-inspector` feature of
   `aluminium-mobile` (off by default) and debug assertions.
+* **Keys.** While a page has the focus, a key that edits is the page's:
+  what a text area consumes in step 2 of
+  [keyboard dispatch](#keyboard-dispatch), and Space and Return, plain or with
+  Shift. Any other key is the app's if steps 3 and 4 find an enabled button or
+  menu item for it, in reach of a modal surface if one is shown, and the page
+  hears nothing of its press. What nobody in the window uses is the page's.
+  The page is not asked whether it has a use for a key that the app has.
+  WebView2 documents no way to hear of that
+  ([`AcceleratorKeyPressed`](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2controller#add_acceleratorkeypressed)).
+  WebKitGTK sends a key again that the page left unused (measured with
+  2.52.6), which this rule does not need.
+  * Where the window has a menu bar of its own (Windows), F10 and Alt with the
+    first letter of a title are the bar's, and F6 goes to the toolbar. While a
+    modal surface is shown, and without a bar, they are the page's.
+  * On Win32 the browser waits for the answer, so the command runs in a turn
+    after it. It does nothing if it, the window or the web view is gone or
+    cannot be used by then. Keys that are held repeat as in a text input. Alt
+    alone stays the page's: a mouse press in the page meanwhile, which makes
+    it no menu key, is not heard of.
+  * macOS differs, as WebKit gives back what a page leaves unused. Only
+    Command shortcuts that do not edit come before the page there. The page
+    gets all else first, Escape, Return and Control shortcuts too, and if it
+    does not cancel the key or use it in a field, steps 3 and 4 follow.
 * Failures, `MaxRestarts` and `ReloadWebView` require `web_view_failures`.
   Without it the core sends neither, and `WebViewHandle::reload` returns
   `false`.

@@ -267,7 +267,8 @@ table colours of your own they have those.
   the page is a part of the window's content: other widgets can lie over it, and a
   `Scroll` or round corners cut it.
 - While a page has the keyboard, what one types and edits with goes to the page, and
-  so do Space and Return. Other keys are first your app's shortcuts and the menu bar's.
+  so do Space and Return. Other keys are first your app's shortcuts and the menu bar's,
+  as on Win32. Alt alone goes to the menu bar too, which on Win32 it does not.
   A command picked in the Edit menu is the page's too: the page sees one `keydown`
   with an empty `key` and `code`, and then its own `copy`, `cut` or `paste`.
 - A screen reader finds what is in a page after the window's other widgets. At the page's

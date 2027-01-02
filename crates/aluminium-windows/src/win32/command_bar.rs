@@ -3134,8 +3134,7 @@ pub(super) fn route_key(
             Offered::Used
         });
     }
-    let plain = modifiers.is_empty();
-    if key == Key::F(6) && (plain || modifiers == Modifiers::SHIFT) {
+    if is_f6(key, modifiers) {
         f6(shared, window, root, focus);
         return Some(Offered::Used);
     }
@@ -3146,6 +3145,24 @@ pub(super) fn route_key(
         return Some(search_key(shared, window, edit, key, modifiers, focus_text));
     }
     None
+}
+
+fn is_f6(key: Key, modifiers: Modifiers) -> bool {
+    key == Key::F(6) && (modifiers.is_empty() || modifiers == Modifiers::SHIFT)
+}
+
+/// Whether [`route_key`] takes the key from the content to the bar of `window`.
+pub(super) fn goes_to_bar(
+    shared: &Shared,
+    window: WindowId,
+    key: Key,
+    modifiers: Modifiers,
+) -> bool {
+    let has_bar = || {
+        let state = shared.try_state();
+        state.is_ok_and(|st| bar_of(&st, window).is_some())
+    };
+    is_f6(key, modifiers) && has_bar() && !blocked(shared, window)
 }
 
 /// Whether `hwnd` is a search field whose input method is composing: its

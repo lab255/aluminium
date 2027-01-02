@@ -250,6 +250,8 @@ mod tests_web_view_failures;
 #[cfg(test)]
 mod tests_web_view_focus;
 #[cfg(test)]
+mod tests_web_view_keys;
+#[cfg(test)]
 mod tests_window_controls;
 mod text;
 mod tooltip;
