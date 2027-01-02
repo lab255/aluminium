@@ -255,6 +255,7 @@ mod probe {
             "ring-page" => ring_rule_cases::page(),
             "ring-close" => ring_rule_cases::close(),
             "ring-held" => ring_rule_cases::held(),
+            "ring-held-page" => ring_rule_cases::held_page(),
             "menu-list" => ring_rule_cases::menu_key(),
             "surface-states" => state_cases::states(),
             "surface-pickers" => state_cases::picking(),

@@ -16,6 +16,7 @@ use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
 
 use super::driver::Win32TestDriver;
 use super::driver_toolbar::ToolbarFocus;
+use super::line::Stroke;
 use super::tests::{nth, serial, start, SETTLE};
 use super::tests_drawn_menus::{classes, key_event, shown, tap, to_front, until, Rescue};
 use super::tests_web_view::{file_url, pages, runtime, Pages, WAIT};
@@ -134,6 +135,14 @@ impl Keys {
 
 fn letter(c: char) -> VIRTUAL_KEY {
     VIRTUAL_KEY(c as u16)
+}
+
+/// The first key-down of `c`.
+fn stroke(c: char) -> Stroke {
+    Stroke {
+        key: letter(c),
+        repeated: false,
+    }
 }
 
 fn of(page: &str, app: &str) -> (String, String) {
@@ -413,7 +422,7 @@ fn the_ring_follows_the_keys_of_a_page() {
     super::tests_primitives::focus_cues(&mut k.driver, true);
     let shell = k.driver.session().shared.shell.clone();
     let key = (Key::Character('k'), Modifiers::CONTROL);
-    assert!(shell.page_key(W, k.page, key, false));
+    assert!(shell.page_key(W, k.page, key, stroke('K'), false));
     let press = MSG {
         hwnd: root,
         message: WM_LBUTTONDOWN,
@@ -459,6 +468,101 @@ fn the_ring_follows_the_keys_of_a_page() {
     });
     k.driver.run_for(SETTLE);
     assert!(!shows(), "a key closed the dialog");
+    assert!(k.driver.take_error().is_none());
+}
+
+/// A key that closes a dialog brings no ring, held on too: also where a page has
+/// the focus then, and its repeats come from the browser. It went down in a
+/// control of the dialog, or in a page there.
+#[test]
+fn a_key_held_on_into_a_page_after_it_closed_a_dialog() {
+    let _serial = serial();
+    let log = Log::default();
+    let url_of = Rc::new(RefCell::new(String::new()));
+    let keys = Keys::start(log, move |url| {
+        *url_of.borrow_mut() = url.clone();
+        let view = move || {
+            let (url, inside) = (url.clone(), url_of.clone());
+            let show = move |with_page: bool| {
+                let inside = inside.borrow().clone();
+                let open: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+                let close = open.clone();
+                let shown = show_modal_overlay(OverlayPlacement::Center, move || {
+                    let (inside, close) = (inside.clone(), close.clone());
+                    let close = move || close.borrow_mut().take().unwrap().close();
+                    let done = Button::new("done").shortcut(control('g')).on_click(close);
+                    let page = WebView::new(move || inside.clone()).width(200.0);
+                    let page = page.height(120.0);
+                    match with_page {
+                        true => Column::new().child(done).child(page).into(),
+                        false => done.into(),
+                    }
+                });
+                *open.borrow_mut() = Some(shown);
+            };
+            let other = show.clone();
+            let field = FocusHandle::new();
+            let to = field.clone();
+            let plain = Button::new("plain").shortcut(control('k'));
+            let paged = Button::new("paged").shortcut(control('p'));
+            // The same key, once the dialog is gone.
+            let go = Button::new("go").shortcut(control('g'));
+            Column::new()
+                .child(WebView::new(move || url.clone()).height(200.0))
+                .child(plain.on_click(move || show(false)))
+                .child(paged.on_click(move || other(true)))
+                .child(go.on_click(move || to.focus()))
+                .child(TextInput::new().focus_handle(&field))
+                .into()
+        };
+        App::new().window(Window::new("Keys", view).size(480.0, 480.0))
+    });
+    let Some(mut k) = keys else {
+        return;
+    };
+    let root = k.driver.window_hwnd(W).unwrap();
+    let shows = || super::window::focus_cues_shown(root);
+    let field = nth(&k.driver, WidgetKind::TextInput, 0);
+    for (open, from) in [('K', "a control"), ('P', "a page")] {
+        // From the page, which has the focus again after it.
+        k.enter_page();
+        k.press(Some(VK_CONTROL), letter(open));
+        if open == 'P' {
+            let inside = nth(&k.driver, WidgetKind::WebView, 1);
+            k.driver.wait_for_web_page(inside, WAIT).expect("the page");
+            k.driver.perform(inside, NativeAction::Focus);
+            k.driver.run_for(SETTLE);
+            assert_eq!(k.driver.focused(), Some(inside), "{from}");
+        }
+        super::tests_primitives::focus_cues(&mut k.driver, false);
+        let page = k.page;
+        key_event(VK_CONTROL, false);
+        key_event(letter('G'), false);
+        until(&mut k.driver, "the page has the focus", |d| {
+            d.focused() == Some(page)
+        });
+        k.driver.run_for(SETTLE);
+        assert!(!shows(), "{from}: the key closed the dialog");
+        // Held on.
+        key_event(letter('G'), false);
+        until(&mut k.driver, "the field has the focus", |d| {
+            d.focused() == Some(field)
+        });
+        k.driver.run_for(SETTLE);
+        assert!(!shows(), "{from}: it is still that key");
+        key_event(letter('G'), true);
+        // Pressed again, it counts.
+        k.enter_page();
+        super::tests_primitives::focus_cues(&mut k.driver, false);
+        key_event(letter('G'), false);
+        key_event(letter('G'), true);
+        key_event(VK_CONTROL, true);
+        until(&mut k.driver, "the field has the focus again", |d| {
+            d.focused() == Some(field)
+        });
+        k.driver.run_for(SETTLE);
+        assert!(shows(), "{from}: a new press");
+    }
     assert!(k.driver.take_error().is_none());
 }
 
@@ -519,7 +623,7 @@ fn what_went_before_the_keys_turn_does_nothing() {
             shell.emit(Event::Clicked { id });
         }
         let key = (Key::Character(c), Modifiers::CONTROL);
-        let taken = shell.page_key(W, k.page, key, false);
+        let taken = shell.page_key(W, k.page, key, stroke(c.to_ascii_uppercase()), false);
         assert!(taken, "{c}: it is there as the key comes");
         assert!(k.log.borrow().is_empty(), "{c}: not before its turn");
         k.driver.run_for(SETTLE);
