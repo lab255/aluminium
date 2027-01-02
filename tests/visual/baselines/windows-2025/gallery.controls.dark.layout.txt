@@ -276,13 +276,13 @@ window 1 "Controls" 960x640
         Surface #274 [54,14 51x4]
       Label #275 "Number" [16,170 52x19]
       Surface #276 [129,163 106x32]
-        NumberInput #277 "1" [8,1 90x29] value=1
+        NumberInput #277 "1" [8,0 90x32] value=1
       Surface #278 [243,163 105x32]
-        NumberInput #279 "1" [8,1 89x29] value=1
+        NumberInput #279 "1" [8,0 89x32] value=1
       Surface #280 [356,163 106x32]
-        NumberInput #281 "1" [8,1 90x29] disabled value=1
+        NumberInput #281 "1" [8,0 90x32] disabled value=1
       Surface #282 [470,163 105x32]
-        NumberInput #283 "1" [8,1 89x29] value=1
+        NumberInput #283 "1" [8,0 89x32] value=1
       Label #284 "Progress" [16,203 55x19]
       Surface #285 [129,211 106x4]
         Surface #286 [0,0 0x4]
@@ -303,41 +303,41 @@ window 1 "Controls" 960x640
       Label #301 "Small" [470,18 105x16]
       Label #302 "Text field" [16,50 55x19]
       Surface #303 [129,43 106x32]
-        TextInput #304 "" [8,1 90x29]
+        TextInput #304 "" [8,0 90x32]
       Surface #305 [243,43 105x32]
-        TextInput #306 "" [8,1 89x29]
+        TextInput #306 "" [8,0 89x32]
       Surface #307 [356,43 106x32]
-        TextInput #308 "" [8,1 90x29] disabled
+        TextInput #308 "" [8,0 90x32] disabled
       Surface #309 [470,43 105x32]
-        TextInput #310 "" [8,1 89x29]
+        TextInput #310 "" [8,0 89x32]
       Label #311 "Secure field" [16,90 71x19]
       Surface #312 [129,83 106x32]
-        SecureInput #313 "hunter2" [8,1 90x29]
+        SecureInput #313 "hunter2" [8,0 90x32]
       Surface #314 [243,83 105x32]
-        SecureInput #315 "hunter2" [8,1 89x29]
+        SecureInput #315 "hunter2" [8,0 89x32]
       Surface #316 [356,83 106x32]
-        SecureInput #317 "hunter2" [8,1 90x29] disabled
+        SecureInput #317 "hunter2" [8,0 90x32] disabled
       Surface #318 [470,83 105x32]
-        SecureInput #319 "hunter2" [8,1 89x29]
+        SecureInput #319 "hunter2" [8,0 89x32]
       Label #320 "Search field" [16,130 71x19]
       Surface #321 [129,123 106x32]
         Shape #322 [8,9 14x14]
-        TextInput #323 "" [30,1 68x29]
+        TextInput #323 "" [30,0 68x32]
         Surface #324 [8,0 0x0] hidden
           Shape #325 [0,0 0x0] hidden
       Surface #326 [243,123 105x32]
         Shape #327 [8,9 14x14]
-        TextInput #328 "" [30,1 67x29]
+        TextInput #328 "" [30,0 67x32]
         Surface #329 [8,0 0x0] hidden
           Shape #330 [0,0 0x0] hidden
       Surface #331 [356,123 106x32]
         Shape #332 [8,9 14x14]
-        TextInput #333 "" [30,1 68x29] disabled
+        TextInput #333 "" [30,0 68x32] disabled
         Surface #334 [8,0 0x0] hidden
           Shape #335 [0,0 0x0] hidden
       Surface #336 [470,123 105x32]
         Shape #337 [8,9 14x14]
-        TextInput #338 "" [30,1 67x29]
+        TextInput #338 "" [30,0 67x32]
         Surface #339 [8,0 0x0] hidden
           Shape #340 [0,0 0x0] hidden
       Label #341 "Text area" [16,202 56x19]
@@ -351,7 +351,7 @@ window 1 "Controls" 960x640
       Label #349 "Error *" [66,267 0x0] hidden
       Label #350 "Error *" [66,267 0x0] hidden
       Surface #351 [66,267 509x32]
-        TextInput #352 "" [8,1 493x29]
+        TextInput #352 "" [8,0 493x32]
       Shape #353 [66,267 0x0] hidden
       Label #354 "Enter a name." [66,267 0x0] hidden
       Shape #355 [66,307 16x16]

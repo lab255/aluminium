@@ -197,7 +197,7 @@ pub(super) fn flush_frames(shared: &Rc<Win32Content>) {
 /// editor's window would cover them (WS-5 R5-W3: Fluent's chrome has no
 /// vertical padding, so the editor is as tall as the field). Anything
 /// else is unchanged.
-fn inside_field_chrome(
+pub(super) fn inside_field_chrome(
     st: &super::state::ContentState,
     w: &super::state::WidgetData,
     y: i32,

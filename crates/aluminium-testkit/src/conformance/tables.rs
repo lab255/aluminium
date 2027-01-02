@@ -367,20 +367,25 @@ fn table_dialog_buttons() -> Scenario {
                     .column(TableColumn::new("b", "B", button("no", ButtonRole::Cancel)));
                 Column::new().width(300.0).height(160.0).child(table).into()
             });
-            Text::dynamic(move || format!("pressed {}", pressed.get())).into()
+            Text::dynamic(move || format!("pressed {}", pressed.get()))
+                .test_id("said")
+                .into()
         })
     })
     .key_with(Key::Character('j'), Modifiers::PRIMARY)
     .key(Key::Enter)
     .key(Key::Escape)
     .key_with(Key::Character('k'), Modifiers::PRIMARY)
-    .expect_shown("pressed ok 0, ok 0, no 0, no 0, ")
+    .expect_text(Locator::test_id("said"), "pressed ok 0, ok 0, no 0, no 0, ")
     .scroll_table(table(), 2)
     .key_with(Key::Character('j'), Modifiers::PRIMARY)
     .key(Key::Enter)
     .key(Key::Escape)
     .key_with(Key::Character('k'), Modifiers::PRIMARY)
-    .expect_shown("pressed ok 0, ok 0, no 0, no 0, ok 2, ok 2, no 2, ")
+    .expect_text(
+        Locator::test_id("said"),
+        "pressed ok 0, ok 0, no 0, no 0, ok 2, ok 2, no 2, ",
+    )
 }
 
 /// Assistive technology presses a row, which is selected alone and activated,

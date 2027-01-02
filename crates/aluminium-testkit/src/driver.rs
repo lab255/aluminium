@@ -43,11 +43,11 @@
 //! stays put. A real backend spends wall-clock time settling, so a timer
 //! in a conformance scenario should be longer than `settle`.
 
-use crate::a11y::{A11yCompare, A11yTree};
+use crate::a11y::{A11yCompare, A11yNode, A11yTree};
 use crate::headless::{snapshot_in, HeadlessTarget};
 use crate::scenario::{Field, Input, Motion, PointerPress, ScenarioTarget, WindowAction};
 use crate::tree::{frame, Tree, WindowInfo};
-use aluminium_core::headless::HeadlessUi;
+use aluminium_core::headless::{FakeWidget, HeadlessUi};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::{App, NativeParent, PointerButton, Rect, WidgetId, WidgetKind, WindowId};
 use std::collections::BTreeSet;
@@ -246,6 +246,15 @@ pub trait TestDriverExt: BackendTestDriver {
     /// format of [`crate::a11y`].
     fn accessibility_dump(&self) -> Result<String, String> {
         Err("this driver does not dump the platform accessibility tree".to_string())
+    }
+
+    /// What assistive technology is told of widget `id`: its line of
+    /// [`accessibility_dump`](Self::accessibility_dump), with the name the
+    /// platform gives it, also where that is the text in it. `Ok(None)` (the
+    /// default): this driver does not read one element.
+    fn accessibility_element(&self, id: WidgetId) -> Result<Option<String>, String> {
+        let _ = id;
+        Ok(None)
     }
 
     /// The widgets mounted in `windows` as the native toolkit holds them:
@@ -769,6 +778,27 @@ impl<D: TestDriverExt> DriverTarget<D> {
         Err(format!(
             "{id} is still out of view after {WHEEL_LIMIT} notches of the wheel"
         ))
+    }
+
+    /// Scroll the shadow's scroll views around `id` as far as the platform's are, so
+    /// that a press at a point of the window is on the same widget in both.
+    fn scroll_reference_with(&mut self, id: WidgetId) -> Result<(), String> {
+        let tree = self.driver_tree();
+        let mut inside = id;
+        while let Some(parent) = tree.node(inside).map(|n| n.parent) {
+            let Some(around) = crate::tree::container_of(parent) else {
+                break;
+            };
+            if let NativeParent::ScrollContent(scroll) = parent {
+                let (_, view) = ScenarioTarget::window_frame(self, scroll)?;
+                let (_, at) = ScenarioTarget::window_frame(self, inside)?;
+                let content = self.shadow.ui.widgets[&inside].frame;
+                let (x, y) = (view.x + content.x - at.x, view.y + content.y - at.y);
+                self.shadow.ui.scroll_to(scroll, x, y);
+            }
+            inside = around;
+        }
+        Ok(())
     }
 
     /// The platform's half of [`select_in_drop_down`](Self::select_in_drop_down):
@@ -1515,6 +1545,21 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         }
     }
 
+    /// What the platform tells of it, not what the shadow has.
+    fn element(&self, id: WidgetId) -> Result<Option<A11yNode>, String> {
+        let line = self.driver.accessibility_element(id)?;
+        line.map(|line| A11yNode::parse(&line)).transpose()
+    }
+
+    fn scroll_into_reach(&mut self, id: WidgetId) -> Result<(), String> {
+        self.scroll_to(id)?;
+        self.scroll_reference_with(id)
+    }
+
+    fn reference(&self, id: WidgetId) -> Option<&FakeWidget> {
+        self.shadow.reference(id)
+    }
+
     /// The driver's value, if it equals the shadow's.
     fn read_field(&self, id: WidgetId, field: Field) -> Result<Option<String>, String> {
         let want = self.shadow.read_field(id, field)?;
@@ -1811,8 +1856,32 @@ impl TestDriverExt for HeadlessDriver {
         self.target.input(input)
     }
 
+    /// Scrolls the innermost scroll view at the pointer, 48 points a notch.
+    fn wheel(&mut self, window: WindowId, at: (f32, f32), notches: i32) -> Result<(), String> {
+        let tree = self.target.tree();
+        let scrolls = |n: &&crate::tree::NodeInfo| {
+            let kind = n.state.as_ref().map(|state| state.kind);
+            let place = self.target.window_frame(n.id);
+            kind == Some(WidgetKind::Scroll)
+                && place.is_ok_and(|(of, r)| {
+                    let inside = (r.x..r.x + r.width).contains(&at.0);
+                    of == window && inside && (r.y..r.y + r.height).contains(&at.1)
+                })
+        };
+        if let Some(scroll) = tree.in_order().into_iter().rfind(scrolls).map(|n| n.id) {
+            let (x, y) = self.target.ui.scroll_offset(scroll);
+            let to = y - 48.0 * notches as f32;
+            self.target.ui.scroll_to(scroll, x, to);
+        }
+        Ok(())
+    }
+
     fn accessibility_dump(&self) -> Result<String, String> {
         Ok(self.target.ui.a11y_tree())
+    }
+
+    fn accessibility_element(&self, id: WidgetId) -> Result<Option<String>, String> {
+        Ok(self.target.element(id)?.map(|element| element.line()))
     }
 
     fn capabilities(&self) -> Option<aluminium_core::Capabilities> {

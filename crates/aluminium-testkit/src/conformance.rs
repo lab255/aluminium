@@ -44,9 +44,21 @@ use std::rc::Rc;
 /// The platforms with a native conformance run, as named in the
 /// expected-failure file names.
 ///
-/// `winui` is the WinUI content, which also runs on Windows; `windows` is the
-/// backend with the common controls.
-pub const PLATFORMS: [&str; 5] = ["macos", "windows", "linux", "ios", WINUI];
+/// Three of them are on Windows: `windows` is Win32 as an app gets it, whose
+/// controls the kit draws; [`WINDOWS_NATIVE_CONTROLS`] is the same with the
+/// common controls; [`WINUI`] is the WinUI content.
+pub const PLATFORMS: [&str; 6] = [
+    "macos",
+    "windows",
+    WINDOWS_NATIVE_CONTROLS,
+    "linux",
+    "ios",
+    WINUI,
+];
+
+/// Win32 with the common controls, for an app that asks for them
+/// (`ControlStyle::Native`).
+pub const WINDOWS_NATIVE_CONTROLS: &str = "windows-native-controls";
 
 /// The platform whose list may have `start` entries ([`ExpectedFailures`]): the
 /// content refuses an app that asks for what it has not got yet.
@@ -56,7 +68,7 @@ pub const WINUI: &str = "winui";
 pub const CAPTURED_PLATFORMS: [&str; 3] = ["macos", "windows", "linux"];
 
 /// The checked-in expected-failure list of each platform.
-pub const EXPECTED_FAILURES: [(&str, &str); 5] = [
+pub const EXPECTED_FAILURES: [(&str, &str); 6] = [
     (
         "macos",
         include_str!(concat!(
@@ -69,6 +81,13 @@ pub const EXPECTED_FAILURES: [(&str, &str); 5] = [
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../tests/conformance/expected-fail/windows.txt"
+        )),
+    ),
+    (
+        WINDOWS_NATIVE_CONTROLS,
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/conformance/expected-fail/windows-native-controls.txt"
         )),
     ),
     (
@@ -784,7 +803,7 @@ fn toolbar_behind_dialog(toolbar_is: ModalToolbar) -> Scenario {
                 let notice = notice.toolbar(toolbar_is).show();
                 *shown.borrow_mut() = Some(notice);
             });
-            let said = Text::dynamic(move || format!("ran {}", ran.get()));
+            let said = Text::dynamic(move || format!("ran {}", ran.get())).test_id("said");
             Column::new().padding(16.0).child(open).child(said).into()
         };
         let toolbar = move || {
@@ -802,10 +821,7 @@ fn toolbar_behind_dialog(toolbar_is: ModalToolbar) -> Scenario {
     .click_toolbar_item("Delete")
     .click_toolbar_item("Pin")
     .wait(300)
-    .expect(
-        Locator::nth(WidgetKind::Label, 0),
-        Expect::Text(format!("ran Delete, {meanwhile}")),
-    )
+    .expect_text(Locator::test_id("said"), format!("ran Delete, {meanwhile}"))
     .expect_shown(&format!("ran Delete, {meanwhile}"))
     .click("Done")
     .click_toolbar_item("Pin")
@@ -1132,6 +1148,10 @@ fn form() -> Scenario {
     .click("Click me")
     .type_text(Locator::nth(WidgetKind::TextArea, 0), "line one\nline two")
     .expect_shown("clicks 1 notify false colour 2 size 1 qty 6.75 secret 7")
+    // What the controls themselves say; of drawn ones, to assistive technology.
+    .expect_text("Click me", "Click me")
+    .expect(Locator::nth(WidgetKind::Select, 0), Expect::Selected(2))
+    .expect(Locator::nth(WidgetKind::RadioGroup, 0), Expect::Selected(1))
     .snapshot("end")
 }
 
@@ -1708,7 +1728,10 @@ fn shortcut_in_text_area() -> Scenario {
 /// `Modal`: while an app-drawn dialog (`show_modal_overlay`) is shown,
 /// Return presses the dialog's default button, not the window's, Escape its
 /// cancel button, and a key equivalent behind it does nothing. Once it
-/// closes, Return is the window's again.
+/// closes, the focus is back where it was, and Return is the window's again:
+/// where a focused button has Return (Windows), that button's, and the window's
+/// default button's with the focus in a field; elsewhere the default button's
+/// with either.
 fn modal_dialog() -> Scenario {
     use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
     let log = || Locator::test_id("log");
@@ -1761,6 +1784,7 @@ fn modal_dialog() -> Scenario {
                     });
                     *open.borrow_mut() = Some(dialog);
                 }))
+                .child(TextInput::new().test_id("field"))
                 .into()
         })
     })
@@ -1771,18 +1795,28 @@ fn modal_dialog() -> Scenario {
     // The default button's, or the first one's, which has the focus there.
     // The other one is not pressed.
     .expect_text_by_return_key(log(), "pressed D", "pressed X")
+    .focus("Open dialog")
     .click("Open dialog")
     .expect_shown("Dialog Cancel")
     .key(Key::Escape)
     .expect_text_by_return_key(log(), "pressed DX", "pressed XX")
+    .expect("Open dialog", Expect::Focused(true))
+    // The default button, or the one with the focus: the dialog is open again,
+    // for Escape to close.
     .key(Key::Enter)
-    .expect_text_by_return_key(log(), "pressed DXW", "pressed XXW")
+    .expect_text_by_return_key(log(), "pressed DXW", "pressed XX")
+    .key(Key::Escape)
+    .expect_text_by_return_key(log(), "pressed DXW", "pressed XXX")
+    .expect_absent("Dialog Cancel")
+    .focus(Locator::test_id("field"))
+    .key(Key::Enter)
+    .expect_text_by_return_key(log(), "pressed DXWW", "pressed XXXW")
     // With the focus on a button that is not the default one the two rules
     // differ on every platform.
     .click("Open dialog")
     .focus("Dialog Cancel")
     .key(Key::Enter)
-    .expect_text_by_return_key(log(), "pressed DXWD", "pressed XXWX")
+    .expect_text_by_return_key(log(), "pressed DXWWD", "pressed XXXWX")
 }
 
 /// One key, one owner: Return submits a field, or is heard by a surface, and
@@ -3697,10 +3731,12 @@ fn popover_in_scroll() -> Scenario {
 
 /// A popover gives focus back to its anchor when it closes (phase 5b-7):
 /// a field with a popover of its own, dismissed with Escape from a field
-/// inside it.
+/// inside it. That Escape is not the Cancel button's of the window behind; the
+/// next one is.
 fn popover_focus_return() -> Scenario {
     Scenario::new("popover-focus-return", || {
-        window("Popover focus", || {
+        let cancels = signal(0);
+        window("Popover focus", move || {
             let handle = FocusHandle::new();
             let anchor = handle.clone();
             Column::new()
@@ -3714,6 +3750,14 @@ fn popover_focus_return() -> Scenario {
                     .anchor(&anchor)
                     .show();
                 }))
+                .child(
+                    Button::new("Cancel")
+                        .role(ButtonRole::Cancel)
+                        .on_click(move || cancels.update(|n| *n += 1)),
+                )
+                .child(
+                    Text::dynamic(move || format!("cancelled {}", cancels.get())).test_id("said"),
+                )
                 .into()
         })
     })
@@ -3722,6 +3766,9 @@ fn popover_focus_return() -> Scenario {
     .key(Key::Escape)
     .expect_absent(Locator::placeholder("Filter"))
     .expect_focused(Locator::placeholder("Query"), true)
+    .expect_text(Locator::test_id("said"), "cancelled 0")
+    .key(Key::Escape)
+    .expect_text(Locator::test_id("said"), "cancelled 1")
 }
 
 /// `AccessibilitySelected` and `AccessibilityRequired`, in the platform

@@ -16,6 +16,10 @@ cannot capture yet, one per line, with the exact failure and the owner:
 visual/<scene>: step <n> <kind> — <reason> (owner WS-<n>[, WS-<m>...])
 ```
 
+Windows has three lists: `windows.txt` for Win32 as an app gets it, with the
+controls that the kit draws, `windows-native-controls.txt` for Win32 with the
+common controls, and `winui.txt` for the WinUI content.
+
 `winui.txt` may also list an app that the WinUI content refuses, with the whole
 message of it:
 
