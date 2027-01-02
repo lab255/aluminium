@@ -3,14 +3,15 @@
 //! (`aluminium-core/tests/common/ring_rule.rs`), `ring-said` is
 //! `Prop::FocusRing`, `ring-page` a key that brings the next page,
 //! `ring-close` one that closes a dialog whose app moves the focus then, and
-//! `ring-held` that one held on.
+//! `ring-held` that one held on. `menu-list`: the menu key and Shift+F10 open
+//! the same menu in a sidebar and in a list, which have their keys first.
 
 use aluminium_core::inspect::BackendTestDriver;
-use aluminium_core::protocol::{Appearance, FocusRingVisibility, Rect, WidgetId};
+use aluminium_core::protocol::{Appearance, Event, FocusRingVisibility, Rect, WidgetId};
 use aluminium_winui::WinUiTestDriver;
 use windows::core::w;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, VK_ESCAPE, VK_F10, VK_RETURN, VK_SHIFT, VK_TAB,
+    GetFocus, VK_APPS, VK_ESCAPE, VK_F10, VK_RETURN, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, PostMessageW, GA_ROOT, WM_KEYDOWN, WM_KEYUP,
@@ -41,14 +42,7 @@ impl Rings for WinUiTestDriver {
             // SAFETY: plain queries.
             desk::keys_to(unsafe { GetAncestor(GetFocus(), GA_ROOT) });
             desk::key_with(VK_F10, Some(VK_SHIFT));
-            // It comes when Windows sends it on, and a driver with nothing to
-            // do does not wait for it.
-            let end = Instant::now() + Duration::from_secs(5);
-            while !self.menu_is_open() && Instant::now() < end {
-                self.pump(Duration::from_millis(50));
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            return settle(self);
+            return menu_comes(self);
         }
         self.key_press(MAIN, key, modifiers).expect("the key");
     }
@@ -58,6 +52,17 @@ impl Rings for WinUiTestDriver {
     fn hold_menu(&mut self) {
         self.hold_next_context_menu();
     }
+}
+
+/// A real key comes when Windows sends it on, and a driver with nothing to do
+/// does not wait for it.
+fn menu_comes(d: &mut WinUiTestDriver) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while !d.menu_is_open() && Instant::now() < end {
+        d.pump(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    settle(d);
 }
 
 fn start(app: App) -> WinUiTestDriver {
@@ -123,6 +128,42 @@ pub fn held() {
     // XAML's buttons click as the key goes up.
     ring_pages::check_let_go(&mut start(), Key::Enter, part_of_a_key);
     check("Enter", true, ());
+}
+
+pub fn menu_key() {
+    let mut d = start(app(FocusRingVisibility::Platform));
+    for row in ["Place 2", "Row 2"] {
+        let id = ring_rule::find(&d, row).expect("the row");
+        let r = Rings::in_window(&d, id);
+        let menus = [
+            ("Shift+F10", VK_F10, Some(VK_SHIFT)),
+            ("the key", VK_APPS, None),
+        ];
+        let menus = menus.map(|(name, key, with)| {
+            let what = format!("{name} on {row}");
+            Rings::click(&mut d, (r.x + r.width / 2.0, r.y + r.height / 2.0));
+            d.take_events();
+            d.hold_next_context_menu();
+            // SAFETY: plain queries.
+            desk::keys_to(unsafe { GetAncestor(GetFocus(), GA_ROOT) });
+            desk::key_with(key, with);
+            menu_comes(&mut d);
+            let asked = d.take_events().into_iter();
+            let asked: Vec<_> = asked
+                .filter(|e| matches!(e, Event::ContextMenuRequested { .. }))
+                .collect();
+            check(&format!("{what}: asked once"), asked.len() == 1, &asked);
+            let items = d.held_context_menu_items(MAIN);
+            check(&format!("{what}: a menu"), items.is_some(), &items);
+            d.key_press(MAIN, Key::Escape, Modifiers::NONE)
+                .expect("the key");
+            settle(&mut d);
+            let gone = !d.menu_is_open();
+            check(&format!("{what}: it goes"), gone, ());
+            (asked, items)
+        });
+        check(&format!("{row}: the same"), menus[0] == menus[1], &menus);
+    }
 }
 
 pub fn said() {
