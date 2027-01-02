@@ -286,8 +286,8 @@ jobs:
         if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         run: cargo test -p aluminium-testkit --test stack_depth --locked
 
-      # `macos-oldest` runs a part of them on the oldest macOS. `test` builds the
-      # same program again, beside this job.
+      # `macos-oldest` runs them on the oldest macOS. `test` builds the same
+      # program again, beside this job.
       - name: Collect the AppKit backend's native tests (macOS)
         if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
         run: |
@@ -987,13 +987,15 @@ jobs:
 
   # The programs that `check` built, on the oldest macOS that GitHub has: they
   # start, headless and with real windows, the conformance scenarios pass
-  # there, and so do the native tests of web downloads. Builds nothing.
+  # there, and so do the AppKit backend's native tests. Builds nothing. A draft
+  # without `full-ci` has no macOS job, so not this one either.
   macos-oldest:
     name: oldest macOS (macos-15)
     needs: [plan, check]
     if: needs.plan.outputs.native == 'true' && contains(needs.plan.outputs.oses, 'macos') && needs.plan.outputs.captures != 'true'
     runs-on: macos-15
-    timeout-minutes: 15
+    # About 23: 4 for the programs and the scenarios, 19 for the native tests.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -1039,14 +1041,15 @@ jobs:
           chmod +x conformance-bin/conformance
           conformance-bin/conformance
 
-      # Before macOS 27 WebKit starts only the last download that a page clicks
-      # in one turn. The macos-26 runner has that too, but not the WebKit of 15.
-      - name: Run the native tests of web downloads
+      # All of them, as macOS 15 differs in more than one place: when a drag
+      # ends, which toolbar items close, what WebKit does with downloads. They
+      # mostly wait, so the unoptimised program is no problem.
+      - name: Run the AppKit backend's native tests
         if: ${{ !cancelled() }}
         working-directory: crates/aluminium-macos
         run: |
           chmod +x ../../conformance-bin/appkit_native
-          ../../conformance-bin/appkit_native web_view::download
+          ../../conformance-bin/appkit_native
 
   # Criterion benchmarks of the core on a 1,000-row list (reconcile and
   # layout), head against the base branch on the same runner, one after the
