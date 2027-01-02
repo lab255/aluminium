@@ -11,6 +11,10 @@ finger only once that has shown what it does: of a tap as the finger lifts, of a
 a direction that nothing scrolls in as it moves, and of a pull that scrolls not at all.
 Nothing changes for the mouse.
 
+A page also scrolls from a text area in it that shows all its lines. So a finger that goes
+straight down there does not select from line to line any more. A double tap, a pull
+sideways, the mouse and the keys select as before.
+
 ## Tab goes through one row of a table on Windows
 
 With the drawn Windows backend Tab went from a table through the controls in the cells

@@ -18,17 +18,17 @@ use aluminium_core::components::content::{
 };
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Event, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{Event, Key, Modifiers, WidgetId, WidgetKind, WindowId};
 
 use super::drawn_alert::parts_of;
 use super::driver::Win32TestDriver;
 use super::tests::{nth, screen_rect, serial, start, window, SETTLE};
 use super::tests_drawn_alerts::{alive, ask, launch, save, wait};
-use super::tests_drawn_menus::{centre, open_menu, shown, to_front};
+use super::tests_drawn_menus::{centre, left, move_to, open_menu, shown, to_front};
 use crate::alert_layout::Area;
 
-use windows::Win32::Foundation::{HWND, POINT};
-use windows::Win32::UI::Controls::{EM_GETFIRSTVISIBLELINE, EM_GETSEL};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::UI::Controls::{EM_GETFIRSTVISIBLELINE, EM_GETSEL, EM_SETSEL};
 use windows::Win32::UI::Input::Pointer::{
     InitializeTouchInjection, InjectTouchInput, POINTER_FLAGS, POINTER_FLAG_DOWN,
     POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
@@ -74,9 +74,15 @@ fn touch(at: POINT, flags: POINTER_FLAGS) -> windows::core::Result<()> {
     unsafe { InjectTouchInput(&[contact]) }
 }
 
+/// [`stroke`], and what comes of it, with no double click by the next one.
+fn finger(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32), steps: i32, swings: bool) {
+    stroke(driver, from, by, steps, swings);
+    driver.run_for(Duration::from_millis(600));
+}
+
 /// A finger goes down at `from` and is let go `by` pixels further, after `steps` frames
 /// and, unless it `swings`, a rest.
-fn finger(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32), steps: i32, swings: bool) {
+fn stroke(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32), steps: i32, swings: bool) {
     HAD_FINGER.store(true, Ordering::SeqCst);
     static READY: std::sync::Once = std::sync::Once::new();
     READY.call_once(|| {
@@ -111,8 +117,6 @@ fn finger(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32), steps: i32,
         driver.pump(FRAME);
     }
     moves.join().unwrap().expect("a touch is injected");
-    // What comes of it, and no double click with the next one.
-    driver.run_for(Duration::from_millis(600));
 }
 
 fn pull(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32)) {
@@ -290,6 +294,53 @@ fn a_page_scrolls_from_a_text_area_that_shows_all_its_lines() {
         assert!(down >= 30.0, "{name}: {down}");
         assert!(driver.take_error().is_none());
     }
+}
+
+/// Where a finger that goes straight down scrolls the page, the text area can still be
+/// selected in: a word by a double tap, and from line to line by the mouse and the keys.
+#[test]
+fn a_text_area_in_a_page_is_still_selected_in() {
+    let _serial = serial();
+    let area = || TextArea::new().text(|| "One two\nThree four".to_string());
+    let mut driver = start(window(move || {
+        Scroll::new((0..20).fold(Column::new(), |all, _| all.child(area()))).into()
+    }));
+    in_front(&mut driver);
+    let scroll = nth(&driver, WidgetKind::Scroll, 0);
+    let hwnd = driver.hwnd(nth(&driver, WidgetKind::TextArea, 0)).unwrap();
+    // SAFETY: a plain query of a live window.
+    let chosen = || unsafe { SendMessageW(hwnd, EM_GETSEL, None, None) }.0;
+    let ends = |chosen: isize| (chosen & 0xffff, (chosen >> 16) & 0xffff);
+    let r = screen_rect(hwnd);
+    let at = POINT {
+        x: r.left + 20,
+        y: r.top + 14,
+    };
+    for _ in 0..2 {
+        stroke(&mut driver, at, (0, 0), 3, true);
+    }
+    driver.run_for(Duration::from_millis(600));
+    let (from, to) = ends(chosen());
+    assert!(from == 0 && (3..=4).contains(&to), "a word: {from} to {to}");
+
+    // To the second line, which begins at 8 (or 9, with a carriage return).
+    move_to(&mut driver, (at.x, at.y));
+    left(&mut driver, true);
+    move_to(&mut driver, (at.x + 20, at.y + 20));
+    left(&mut driver, false);
+    let (from, to) = ends(chosen());
+    assert!(from < 7 && to > 9, "the mouse: {from} to {to}");
+
+    // SAFETY: a message to a live window of this thread.
+    unsafe { SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(0))) };
+    driver
+        .key_press(WindowId(1), Key::ArrowDown, Modifiers::SHIFT)
+        .unwrap();
+    driver.pump(SETTLE);
+    let (from, to) = ends(chosen());
+    assert!(from == 0 && to >= 8, "the keys: {from} to {to}");
+    assert_eq!(scrolled(&driver, scroll), 0);
+    assert!(driver.take_error().is_none());
 }
 
 /// A table whose rows have a button, a field and a slider each.
