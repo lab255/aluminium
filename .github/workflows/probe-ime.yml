@@ -1,0 +1,53 @@
+name: Scenarios on WinUI
+on:
+  push:
+    branches: ["probe/w-plat"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  winui:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - shell: pwsh
+        run: .github/scripts/minimise-runner-windows.ps1 | Out-Null
+      - shell: pwsh
+        run: .github/scripts/let-programs-come-to-front.ps1 | Out-Null
+      - name: Build and run
+        shell: bash
+        env:
+          ALUMINIUM_CONFORMANCE: winui
+        run: |
+          stage=target/winui-conformance
+          cargo build -q --locked -p aluminium-winui-sdk --bins && target/debug/winui-sdk.exe stage "$stage" x64 en-us > /dev/null
+          mt=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/mt.exe | tail -1)
+          put() {
+            cargo test -q --locked --no-run -p aluminium-testkit --features winui --test conformance --message-format json > built.json || return 1
+            cp "$(jq -r 'select(.target.name? == "conformance") | .executable // empty' built.json)" "$stage/conformance.exe"
+            MSYS2_ARG_CONV_EXCL='*' "$mt" -nologo -manifest 'crates\aluminium-winui\runtime\app.manifest' 'examples\counter-rs\app.manifest' '-outputresource:target\winui-conformance\conformance.exe;1' > /dev/null
+          }
+          bad=0
+          put || { echo "no build"; exit 1; }
+          # each part undone by itself: scroll-bars is red, and at that part
+          undone() { # name, file, sed script, what the failure names
+            cp "$2" keep.rs; sed -i "$3" "$2"
+            if cmp -s keep.rs "$2"; then echo "FAIL $1: nothing undone"; bad=1; return; fi
+            if put; then
+              if "$stage/conformance.exe" "$only" > out.txt 2>&1; then echo "FAIL $1: still green"; bad=1
+              elif grep -qE "$4" out.txt; then echo "PASS $1: red at its part"; grep -oE "step [0-9]+" out.txt | head -1
+              else echo "FAIL $1: red elsewhere"; grep -oE "step [0-9]+" out.txt | head -1; bad=1; fi
+            else echo "FAIL $1: no build"; bad=1; fi
+            cp keep.rs "$2"; touch "$2"
+          }
+          only=modal-dialog
+          undone return-rule crates/aluminium-winui/src/content/mod.rs 's/of_page || widgets::owns_return(/of_page || widget.kind != WidgetKind::Button \&\& widgets::owns_return(/' 'pressed D'
+          exit $bad
+      - name: Delete Microsoft's files
+        if: always()
+        shell: bash
+        run: rm -rf target

@@ -25,7 +25,7 @@ use super::{menus, ALU_WINDOW_CLASS};
 use crate::logic::to_px;
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, LRESULT, RECT};
 use windows::Win32::Graphics::Gdi::UpdateWindow;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
@@ -258,6 +258,24 @@ pub(super) fn pump(shared: &Rc<Shared>) {
 pub(super) fn tell(shared: &Rc<Shared>, event: Event) {
     let batch = handle(shared, event);
     apply(shared, batch);
+}
+
+/// Run `act` between two turns, with which it tells the core something out of turn and
+/// has the answer applied. `false`, and nothing was done, if something is being told,
+/// or held back. What is in the queue stays there.
+pub(super) fn between_turns(shared: &Rc<Shared>, act: impl FnOnce(&Turn)) -> bool {
+    if shared.quit.get() || shared.dispatching.get() || shared.leaving.get() > 0 {
+        return false;
+    }
+    let dispatching = Dispatching::enter(shared);
+    super::procs::guarded(Some(shared), || {
+        act(&Turn::new(shared.clone()));
+        LRESULT(0)
+    });
+    drop(dispatching);
+    // For what follows from that, and what came in the meantime.
+    wake_loop(shared);
+    true
 }
 
 /// Apply `batch`; an error ends the session.

@@ -60,7 +60,7 @@ fn app_in(look: WindowAppearance) -> App {
 }
 
 fn with_winui(drive: fn(&Driver)) {
-    let done = run(app(), WinUiBackend::new().with_tables(), drive);
+    let done = run(app(), WinUiBackend::new(), drive);
     check("the app ends well", done.is_ok(), done);
 }
 
@@ -516,7 +516,7 @@ pub fn rings() {
         }
         static NAME: Mutex<&str> = Mutex::new("");
         *NAME.lock().unwrap() = name;
-        let backend = WinUiBackend::new().with_tables().keep_runtime();
+        let backend = WinUiBackend::new().keep_runtime();
         let done = run(app_in(look).theme(theme), backend, |d| {
             let name = *NAME.lock().unwrap();
             let shot = |what: &str| {
@@ -590,6 +590,6 @@ fn lids(d: &Driver) {
 
 pub fn through() {
     let app = App::new().window(Window::new("Content", covered).size(420.0, 480.0));
-    let done = run(app, WinUiBackend::new().with_tables(), lids);
+    let done = run(app, WinUiBackend::new(), lids);
     check("the app ends well", done.is_ok(), done);
 }

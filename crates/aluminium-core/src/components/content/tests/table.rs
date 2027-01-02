@@ -2809,34 +2809,43 @@ fn a_table_look_is_sent_for_a_theme_not_the_platforms_own_and_follows_it() {
     }
 }
 
+/// The metrics of a backend on Windows; `own`: with its own look for tables.
+struct OnWindows {
+    own: bool,
+}
+impl crate::metrics::PlatformMetrics for OnWindows {
+    fn control_metrics(
+        &self,
+        kind: WidgetKind,
+        size: crate::protocol::ControlSize,
+    ) -> crate::metrics::ControlMetrics {
+        crate::metrics::DefaultMetrics.control_metrics(kind, size)
+    }
+    fn body_font(&self) -> crate::protocol::TextStyle {
+        crate::metrics::DefaultMetrics.body_font()
+    }
+    fn system_color(
+        &self,
+        color: crate::protocol::SystemColor,
+        appearance: crate::protocol::Appearance,
+    ) -> crate::protocol::Rgba {
+        crate::metrics::DefaultMetrics.system_color(color, appearance)
+    }
+    fn platform(&self) -> crate::theme::Platform {
+        crate::theme::Platform::Windows
+    }
+    fn own_table_look(&self) -> bool {
+        self.own
+    }
+}
+
 /// A backend on Windows that has WinUI's look is sent none for the Windows
 /// theme, and one as soon as the app changes what a table is drawn with: its
 /// colours, by token or by component, its control style, or the theme.
 #[test]
 fn a_backend_with_windows_own_look_is_sent_the_apps() {
-    use crate::metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics};
     use crate::protocol as p;
     use crate::theme::{ControlStyle, Length, Platform, Theme, ThemeScope};
-    struct Windows {
-        own: bool,
-    }
-    impl PlatformMetrics for Windows {
-        fn control_metrics(&self, kind: WidgetKind, size: p::ControlSize) -> ControlMetrics {
-            DefaultMetrics.control_metrics(kind, size)
-        }
-        fn body_font(&self) -> p::TextStyle {
-            DefaultMetrics.body_font()
-        }
-        fn system_color(&self, color: p::SystemColor, appearance: p::Appearance) -> p::Rgba {
-            DefaultMetrics.system_color(color, appearance)
-        }
-        fn platform(&self) -> Platform {
-            Platform::Windows
-        }
-        fn own_table_look(&self) -> bool {
-            self.own
-        }
-    }
     type Change = fn(&mut Theme);
     const RED: p::Rgba = p::Rgba::new(200, 0, 0, 255);
     let changes: [(&str, bool, Change); 10] = [
@@ -2877,7 +2886,7 @@ fn a_backend_with_windows_own_look_is_sent_the_apps() {
                 let both = Column::new().child(vm_table(items)).child(list);
                 ThemeScope::new(theme, both).into()
             });
-            let mut ui = HeadlessUi::with_metrics(App::new().window(window), Windows { own });
+            let mut ui = HeadlessUi::with_metrics(App::new().window(window), OnWindows { own });
             let widgets = ui.widgets.iter();
             let tables: Vec<WidgetId> = (widgets.filter(|(_, w)| w.kind == WidgetKind::Table))
                 .map(|(id, _)| *id)
@@ -2897,6 +2906,38 @@ fn a_backend_with_windows_own_look_is_sent_the_apps() {
             ui.flush();
             assert_eq!(looks(&ui), [!own; 2], "back from {what}, own: {own}");
         }
+    }
+}
+
+/// Another accent, or dark instead of light, is no reason to build a table
+/// again: what is around it does not hear of what the table reads for its look.
+#[test]
+fn another_accent_or_appearance_keeps_the_rows() {
+    use crate::protocol::{Appearance, Environment, Event, Rgba};
+    for own in [true, false] {
+        let builds = Rc::new(std::cell::Cell::new(0));
+        let window = {
+            let builds = builds.clone();
+            Window::new("t", move || {
+                let builds = builds.clone();
+                crate::view::Dyn::new(move || {
+                    builds.set(builds.get() + 1);
+                    vm_table(signal(vms(20))).into()
+                })
+                .into()
+            })
+        };
+        let mut ui = HeadlessUi::with_metrics(App::new().window(window), OnWindows { own });
+        ui.deliver(Event::WindowAppearanceChanged {
+            window: crate::WindowId(1),
+            appearance: Appearance::Dark,
+        });
+        let accent = Some(Rgba::new(200, 0, 0, 255));
+        ui.deliver(Event::EnvironmentChanged(Environment {
+            accent,
+            ..Environment::default()
+        }));
+        assert_eq!(builds.get(), 1, "own: {own}");
     }
 }
 

@@ -528,6 +528,17 @@ impl Shell {
         super::dispatch::pump(self.shared());
     }
 
+    /// Run `act` now, with which the content asks the core for what it needs to answer
+    /// another program: the rows of a table that a screen reader goes to. `false`, and
+    /// nothing was done, while something is being told or a [`Hold`] is there.
+    ///
+    /// Also for a content of another crate, if the call comes from the loop itself and
+    /// nothing of the toolkit's is under way. No handler of the app's runs by it, unlike
+    /// by [`Shell::deliver_queued`]: what is queued stays in the queue.
+    pub fn between_turns(&self, act: impl FnOnce(&Turn)) -> bool {
+        super::dispatch::between_turns(self.shared(), act)
+    }
+
     /// Whether an event is being told or a batch applied.
     pub fn is_telling(&self) -> bool {
         self.shared().dispatching.get()
