@@ -625,6 +625,19 @@ impl<D: TestDriverExt> DriverTarget<D> {
         }
     }
 
+    /// Whether the driver is asked for the scroll bars of `id`. A
+    /// presentation that the backend does not honour shows as `Auto`, and is
+    /// not read back; the other one is. A backend that honours neither draws
+    /// only the platform's bars, and has nothing to read.
+    fn reads_back_bars(&self, id: WidgetId) -> bool {
+        let Some(c) = self.driver.capabilities() else {
+            return true;
+        };
+        let asked = self.shadow.ui.widgets.get(&id);
+        let asked = asked.is_none_or(|w| c.honours_scroll_bars(w.chrome.scroll_bars));
+        asked && (c.overlay_scroll_bars || c.classic_scroll_bars)
+    }
+
     /// Give the shadow the insets the platform's windows report, where
     /// the driver reads them (`TestDriverExt::window_insets`). The shadow
     /// ignores them unless the backend declares `window_insets`, as the
@@ -1293,6 +1306,16 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         }
     }
 
+    /// The native frame, without the header that every backend draws.
+    fn table_room(&self, id: WidgetId) -> Result<f32, String> {
+        let header = self.shadow.table_header(id)?;
+        Ok(self.window_frame(id)?.1.height - header)
+    }
+
+    fn return_key(&self) -> aluminium_core::theme::ReturnKey {
+        self.shadow.return_key()
+    }
+
     /// The native rows in view, which must equal the reference's.
     fn table_rows_in_view(&self, id: WidgetId) -> Result<Vec<u32>, String> {
         let have = BackendTestDriver::table_rows_in_view(&self.driver, id).map_err(refused)?;
@@ -1495,14 +1518,7 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
     /// The driver's value, if it equals the shadow's.
     fn read_field(&self, id: WidgetId, field: Field) -> Result<Option<String>, String> {
         let want = self.shadow.read_field(id, field)?;
-        // A backend that honours neither presentation draws only the
-        // platform's bars: nothing to read back (`Field::ScrollBars`).
-        if field == Field::ScrollBars
-            && self
-                .driver
-                .capabilities()
-                .is_some_and(|c| !c.overlay_scroll_bars && !c.classic_scroll_bars)
-        {
+        if field == Field::ScrollBars && !self.reads_back_bars(id) {
             return Ok(want);
         }
         let have = self.driver.read_field(id, field)?;
@@ -1891,6 +1907,46 @@ mod tests {
 
     use super::*;
     use aluminium_core::prelude::*;
+
+    /// Of the two presentations of scroll bars only the one that a backend
+    /// does not honour goes unread.
+    #[test]
+    fn scroll_bars_are_read_back_for_each_presentation_by_itself() {
+        use aluminium_core::protocol::ScrollBars::{self, Auto, Classic, Overlay};
+        let app = |bars: ScrollBars| {
+            App::new().window(Window::new("Bars", move || {
+                Scroll::new(Text::new("row")).scroll_bars(bars).into()
+            }))
+        };
+        // The platform shows `Auto`, whatever the app asked for.
+        let passes = |overlay, classic, asked| {
+            let mut c = aluminium_core::headless::headless_capabilities();
+            (c.overlay_scroll_bars, c.classic_scroll_bars) = (overlay, classic);
+            let target =
+                DriverTarget::new(HeadlessDriver::with_capabilities(app(Auto), c), app(asked));
+            let mut widgets = target.shadow.ui.widgets.iter();
+            let id = *widgets
+                .find(|(_, w)| w.kind == WidgetKind::Scroll)
+                .unwrap()
+                .0;
+            target
+                .read_field(id, crate::scenario::Field::ScrollBars)
+                .is_ok()
+        };
+        for (overlay, classic, asked, want) in [
+            (true, true, Overlay, false),
+            (true, true, Classic, false),
+            (true, false, Overlay, false),
+            (true, false, Classic, true),
+            (false, true, Overlay, true),
+            (false, true, Classic, false),
+            (false, false, Overlay, true),
+            (false, false, Classic, true),
+        ] {
+            let has = passes(overlay, classic, asked);
+            assert_eq!(has, want, "overlay {overlay}, classic {classic}: {asked:?}");
+        }
+    }
 
     /// A widget only one side has is a listable difference, whichever side.
     #[test]

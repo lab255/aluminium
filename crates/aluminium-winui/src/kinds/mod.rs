@@ -86,8 +86,8 @@ mod windows_only {
     use std::rc::Rc;
 
     use aluminium_core::protocol::{
-        AccessibilityAction, ButtonStyle, Event, Key, Modifiers, Prop, TextEdit, TextTabPress,
-        Truncation, WidgetId, WidgetKind,
+        AccessibilityAction, ButtonStyle, Event, Key, Modifiers, Prop, ScrollBars, TextEdit,
+        TextTabPress, Truncation, WidgetId, WidgetKind,
     };
     use aluminium_windows::line::{Edit, FocusedKey};
     use windows::Win32::Foundation::HWND;
@@ -604,6 +604,8 @@ mod windows_only {
         pub style: Option<ButtonStyle>,
         /// How much there is of a surface or a shape, from 0 to 1.
         pub opacity: Option<f32>,
+        /// The bars that the app asked for.
+        pub scroll_bars: Option<ScrollBars>,
     }
 }
 

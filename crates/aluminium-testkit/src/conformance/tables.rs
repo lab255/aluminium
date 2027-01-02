@@ -145,10 +145,10 @@ fn table_sort() -> Scenario {
     .click("Sort down")
     // The lead (m3, fourth on screen) would keep its place: m3 is row 16
     // now, past where the view can scroll to, so the view stops at the
-    // end of the rows, with row 7 (m12) at the top under the header.
-    .expect_top_rows_in_view(
+    // end of the rows.
+    .expect_end_rows_in_view(
         table(),
-        &(5..13)
+        &(0..20)
             .rev()
             .map(key)
             .collect::<Vec<_>>()

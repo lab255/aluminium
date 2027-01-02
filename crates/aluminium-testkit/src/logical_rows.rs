@@ -264,3 +264,61 @@ pub fn rows_in_view(target: &dyn ScenarioTarget, list: WidgetId) -> Result<Vec<S
     }
     Ok(keys)
 }
+
+/// Table `list` is scrolled to the end of its rows, whose keys are `keys`:
+/// the last one is in view, and the first is the one that is there by the
+/// rows' heights.
+pub fn at_the_end(
+    target: &dyn ScenarioTarget,
+    list: WidgetId,
+    keys: &[String],
+) -> Result<(), String> {
+    let have = rows_in_view(target, list)?;
+    if have.is_empty() || !keys.ends_with(&have) {
+        return Err(format!(
+            "expected the last rows of {keys:?} in view, found {have:?}"
+        ));
+    }
+    let shown = target.table_rows_in_view(list)?;
+    let rows = target.table_rows(list)?;
+    let heights = rows.iter().filter(|r| shown.contains(&r.index));
+    let heights: Vec<f32> = heights.map(|r| r.height).collect();
+    fills(&heights, have.len() == keys.len(), target.table_room(list)?)
+}
+
+/// Whether rows of these `heights`, the last ones of a table, fill a view
+/// that is `room` high with none too many: without the first there would be
+/// room left. `all` is said where the table has no more.
+fn fills(heights: &[f32], all: bool, room: f32) -> Result<(), String> {
+    let sum: f32 = heights.iter().sum();
+    let first = heights.first().copied().unwrap_or(0.0);
+    // A frame is rounded to the display's pixels.
+    let near = 0.5;
+    match (sum + near >= room || all) && sum - first < room + near {
+        true => Ok(()),
+        false => Err(format!(
+            "{} rows, {sum} points high, are in a view for {room}",
+            heights.len()
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fills;
+
+    #[test]
+    fn the_rows_at_the_end_are_as_many_as_fit() {
+        // Nine rows of 40 in 348 points: the first is cut.
+        for (rows, all, fit) in [
+            (8, false, false),
+            (9, false, true),
+            (10, false, false),
+            (3, true, true),
+            (10, true, false),
+        ] {
+            let have = fills(&vec![40.0; rows], all, 348.0);
+            assert_eq!(have.is_ok(), fit, "{rows} rows, all {all}: {have:?}");
+        }
+    }
+}
