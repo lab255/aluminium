@@ -262,6 +262,8 @@ pub(super) struct SurfaceViewIvars {
     explicit_role: Cell<Option<AccessibilityRole>>,
     /// `FocusRing`: whether it has a focus ring.
     focus_ring: Cell<FocusRingVisibility>,
+    /// Whether the ring shows while the surface has the focus.
+    ring: Cell<bool>,
     /// `AccessibilityHidden`: no element, and no children.
     a11y_hidden: Cell<bool>,
     /// `AccessibilityActions`: what assistive technology may do.
@@ -538,9 +540,9 @@ define_class!(
         // SAFETY: overrides NSView's method with the same signature.
         #[unsafe(method(focusRingMaskBounds))]
         fn focus_ring_mask_bounds(&self) -> NSRect {
-            match self.focusRingType() {
-                NSFocusRingType::None => NSRect::ZERO,
-                _ => self.bounds(),
+            match self.ivars().ring.get() {
+                false => NSRect::ZERO,
+                true => self.bounds(),
             }
         }
 
@@ -548,7 +550,7 @@ define_class!(
         // SAFETY: overrides NSView's method with the same signature.
         #[unsafe(method(drawFocusRingMask))]
         fn draw_focus_ring_mask(&self) {
-            if self.focusRingType() == NSFocusRingType::None {
+            if !self.ivars().ring.get() {
                 return;
             }
             let radius: f64 = backing_layer(self)
@@ -684,6 +686,7 @@ impl SurfaceView {
             border: RefCell::new(None),
             explicit_role: Cell::new(None),
             focus_ring: Cell::default(),
+            ring: Cell::new(true),
             a11y_hidden: Cell::new(false),
             actions: Cell::new(AccessibilityActions::NONE),
             explicit_help: Cell::new(false),
@@ -1005,15 +1008,20 @@ impl SurfaceView {
         self.ivars().focus_ring.get().or_platform(platform)
     }
 
+    /// A ring that is to come or go while the view has the focus does so by its
+    /// mask, which is empty or full: AppKit keeps what it has drawn until that
+    /// changes, and draws none for a `focusRingType` that is set later. So the
+    /// type only says whether the surface ever has one.
     fn set_ring(&self, ring: bool) {
-        let ring = match ring {
+        let ever = match self.has_ring() {
             true => NSFocusRingType::Default,
             false => NSFocusRingType::None,
         };
-        if self.focusRingType() != ring {
-            self.setFocusRingType(ring);
-            // While the view has the focus, AppKit keeps what it has drawn
-            // until the mask changes: with no ring there is none.
+        let changed = self.ivars().ring.replace(ring) != ring;
+        if self.focusRingType() != ever {
+            self.setFocusRingType(ever);
+        }
+        if changed {
             self.noteFocusRingMaskChanged();
         }
     }

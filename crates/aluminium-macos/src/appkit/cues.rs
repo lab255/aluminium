@@ -4,7 +4,7 @@
 //! AppKit draws the ring of a view while that is the first responder, whatever
 //! brought it there, and its own tables have none. So a window keeps what was
 //! used last here, and a surface that goes by it ([`SurfaceView::sync_ring`])
-//! has a `focusRingType` of `None` while that was the pointer. Other surfaces
+//! has an empty mask for its ring while that was the pointer. Other surfaces
 //! have AppKit's ring, always.
 //!
 //! A menu, an alert and a file panel take their keys and presses in windows
