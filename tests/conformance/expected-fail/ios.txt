@@ -52,6 +52,7 @@ shapes: step 0 mismatch #2.widget,#3.widget — not drawn: Shape (owner unplanne
 visual-props: step 3 mismatch #1.opacity — Opacity is ignored (owner unplanned)
 file-panel-multiple: step 0 missing-hook respond_to_next_file_dialog — no file picker (owner unplanned)
 icons: step 0 mismatch #1.widget — not drawn: Shape (owner unplanned)
+split-view-keys: step 2 missing-hook split_divider_keys — the line of a split view does not move yet (owner HOST-16)
 split-view: step 0 missing-hook drag_split_divider — no split view (owner HOST-16)
 window-insets: step 0 expectation — no window insets (owner HOST-16)
 toolbar: step 0 mismatch #2.widget,#4.widget — no toolbar; shapes are not drawn (owner HOST-16, unplanned)

@@ -1,5 +1,6 @@
 //! The wheel while a menu is open, for `content_probe`: `menu-wheel`. It turns
-//! nothing then, and the same as before once the menu is closed.
+//! nothing then, and the same as before once the menu is closed. And beside a split
+//! view's divider: `split-wheel`, with what a screen reader is told of it.
 //! No page is in the window: the wheel turns one under a menu too.
 
 use std::sync::atomic::{AtomicBool, AtomicU8};
@@ -7,6 +8,9 @@ use std::sync::atomic::{AtomicBool, AtomicU8};
 use aluminium::prelude::{CellGrid, CellGridHandle, CellGridSender, LogHandle};
 use aluminium_core::components::content::{Cell, Table, TableColumn, TableColumnWidth};
 use windows::core::w;
+use windows::Win32::UI::Accessibility::UIA_RangeValueValuePropertyId;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_LEFT;
+use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOMOVE, SWP_NOZORDER};
 
 use super::menu_cases::{in_strip, is_open};
 use super::surface_cases::beat;
@@ -284,5 +288,99 @@ pub fn wheel() {
     let window = Window::new("Content", ui).size(880.0, 560.0);
     let backend = WinUiBackend::new();
     let done = run(App::new().menu_bar(menus).window(window), backend, cases);
+    check("the app ends well", done.is_ok(), done);
+}
+
+/// A view beside the divider of a split view loses three points to it: the wheel
+/// turns it everywhere else. And who hears of its value.
+pub fn beside_a_divider() {
+    let ui = || {
+        let rows = (0..60).fold(Column::new(), |column, n| {
+            column.child(Text::new(format!("row {n}")).test_id(format!("row {n}")))
+        });
+        SplitView::new()
+            .pane(
+                Pane::new(Scroll::new(rows).test_id("view"))
+                    .size(200.0)
+                    .limits(100.0, 400.0),
+            )
+            .pane(Pane::new(Button::new("Other").test_id("other")).limits(350.0, 900.0))
+            .test_id("split")
+            .into()
+    };
+    let window = Window::new("Content", ui).size(600.0, 300.0);
+    let done = run(App::new().window(window), WinUiBackend::new(), |d| {
+        let view = d.rect("view");
+        let y = (view.top + view.bottom) / 2;
+        let line = view.right;
+        for (left, turns) in [(-2.0, false), (1.5, false), (5.0, true), (100.0, true)] {
+            let before = d.rect("row 14").top;
+            let x = line - (left * d.scale()) as i32;
+            desk::wheel(POINT { x, y }, 1);
+            let moved = || d.rect("row 14").top != before;
+            let ok = match turns {
+                true => wait(moved),
+                false => {
+                    d.is_still("row 14");
+                    !moved()
+                }
+            };
+            check(&format!("the wheel {left} points before the line"), ok, ());
+            d.settle();
+        }
+
+        // Assistive technology hears of the value while the divider has the focus,
+        // and once for a drag.
+        let mut client = super::state_cases::listener(d.hwnd);
+        let line = format!("split-divider-0 {}", UIA_RangeValueValuePropertyId.0);
+        let told = |what: &str, count| {
+            let told = wait(|| super::state_cases::heard(&line) >= count);
+            // One too many would be there by then.
+            std::thread::sleep(Duration::from_millis(200));
+            let heard = super::state_cases::heard(&line);
+            check(what, told && heard == count, heard);
+        };
+        let moved = |what: &str, act: &dyn Fn()| {
+            let before = d.rect("view").right;
+            act();
+            check(what, wait(|| d.rect("view").right != before), ());
+            d.settle();
+        };
+        d.focus("other");
+        let elsewhere = wait(|| d.focused() == "other");
+        check("the focus is elsewhere", elsewhere, ());
+        for (what, by) in [("a narrower window", -200), ("a wider one", 200)] {
+            moved(what, &|| {
+                let mut r = RECT::default();
+                // SAFETY: plain calls on a live window.
+                let done = unsafe {
+                    let _ = GetWindowRect(d.hwnd, &mut r);
+                    let (w, h) = (r.right - r.left + by, r.bottom - r.top);
+                    SetWindowPos(d.hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER)
+                };
+                check("is sized", done.is_ok(), done);
+            });
+        }
+        told("it is not told", 0);
+        check("the focus is where it was", d.focused() == "other", ());
+        d.focus("split-divider-0");
+        moved("an arrow key", &|| desk::key_with(VK_LEFT, None));
+        told("one for the key", 1);
+        moved("a drag", &|| {
+            let x = d.rect("view").right;
+            desk::press(POINT { x, y });
+            for by in 1..=5 {
+                desk::move_to(POINT { x: x + by * 8, y });
+                d.settle();
+            }
+            desk::release();
+        });
+        told("one for the drag", 2);
+        moved("another key", &|| desk::key_with(VK_LEFT, None));
+        told("one for the key", 3);
+        drop(client.stdin.take());
+        let done = client.wait();
+        check("the listener ends", done.is_ok(), done);
+    });
     check("the app ends well", done.is_ok(), done);
 }

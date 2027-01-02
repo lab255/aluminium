@@ -376,7 +376,8 @@ mod chrome_exports {
         announce, announce_with, icon, open_url, set_clipboard_text, show_modal_overlay,
         show_overlay, use_window_insets, AnchorLost, Dismissal, Edge, FocusOnClose, IconView,
         LogHandle, LogSender, LogView, ModalOverlay, OverlayHandle, OverlayPlacement, Pane,
-        Popover, SafeArea, SplitView, StatusItem, Toolbar, ToolbarItem, WebView, WebViewHandle,
+        Popover, SafeArea, SplitDividers, SplitStrings, SplitView, StatusItem, Toolbar,
+        ToolbarItem, WebView, WebViewHandle,
     };
 }
 pub use chrome_exports::*;

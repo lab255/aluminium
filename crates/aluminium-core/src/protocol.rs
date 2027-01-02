@@ -4902,6 +4902,54 @@ pub fn split_pane_offsets_in(panes: &[SplitPane], extent: f32) -> Vec<f32> {
         .collect()
 }
 
+/// The panes of a split view `extent` points long after the user drags divider
+/// `divider` (0: between panes 0 and 1) to `position`, from the split view's
+/// leading edge; `None` when nothing changes, or there is no such divider.
+/// The pane before it keeps its limits, and grows at most into the room that the
+/// later panes leave: a fixed one at the size it shows, the last at its minimum.
+/// A collapsible pane dragged below half its minimum collapses and keeps its
+/// size; one that is collapsed and not collapsible stays so. Backends and the references share it.
+pub fn split_dragged(
+    panes: &[SplitPane],
+    extent: f32,
+    divider: usize,
+    position: f32,
+) -> Option<Vec<SplitPane>> {
+    if divider + 1 >= panes.len() {
+        return None;
+    }
+    if panes[divider].collapsed && !panes[divider].collapsible {
+        return None;
+    }
+    let start = split_pane_offsets_in(panes, extent)[divider];
+    let wanted = (position - start).max(0.0);
+    let mut after = panes.to_vec();
+    let pane = &mut after[divider];
+    if pane.collapsible && wanted < pane.min / 2.0 {
+        pane.collapsed = true;
+    } else {
+        pane.collapsed = false;
+        let room = split_pane_room(panes, extent, divider);
+        pane.size = wanted.clamp(pane.min, pane.max.min(room)).round();
+    }
+    (after != panes).then_some(after)
+}
+
+/// How wide the pane before divider `divider` can get beside the later panes,
+/// whatever its own greatest size: never less than its minimum.
+pub fn split_pane_room(panes: &[SplitPane], extent: f32, divider: usize) -> f32 {
+    let start = split_pane_offsets_in(panes, extent)[divider];
+    let shown = split_shown_sizes(panes, extent);
+    let last = panes.len() - 1;
+    let takes = |i: usize| match &panes[i] {
+        pane if pane.collapsed => 0.0,
+        pane if i == last => pane.min + SPLIT_DIVIDER_THICKNESS,
+        _ => shown[i] + SPLIT_DIVIDER_THICKNESS,
+    };
+    let after: f32 = (divider + 1..panes.len()).map(takes).sum();
+    (extent - start - after).max(panes[divider].min)
+}
+
 /// What the user did to a split view, reported by [`Event::SplitChanged`]:
 /// every pane's new size and collapsed state, in order. Build it with
 /// [`SplitChange::new`].

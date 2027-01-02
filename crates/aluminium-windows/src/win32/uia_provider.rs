@@ -51,10 +51,10 @@ use windows::Win32::UI::Accessibility::{
     UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId, UIA_IsRequiredForFormPropertyId,
     UIA_LocalizedControlTypePropertyId, UIA_NamePropertyId, UIA_ProgressBarControlTypeId,
     UIA_RangeValuePatternId, UIA_RangeValueValuePropertyId, UIA_SliderControlTypeId,
-    UIA_SpinnerControlTypeId, UIA_TextControlTypeId, UIA_ValuePatternId, UIA_ValueValuePropertyId,
-    UiaClientsAreListening, UiaHostProviderFromHwnd, UiaRaiseAutomationPropertyChangedEvent,
-    UiaReturnRawElementProvider, UiaRootObjectId, UIA_E_ELEMENTNOTENABLED, UIA_PATTERN_ID,
-    UIA_PROPERTY_ID,
+    UIA_SpinnerControlTypeId, UIA_TextControlTypeId, UIA_ThumbControlTypeId, UIA_ValuePatternId,
+    UIA_ValueValuePropertyId, UiaClientsAreListening, UiaHostProviderFromHwnd,
+    UiaRaiseAutomationPropertyChangedEvent, UiaReturnRawElementProvider, UiaRootObjectId,
+    UIA_E_ELEMENTNOTENABLED, UIA_PATTERN_ID, UIA_PROPERTY_ID,
 };
 
 /// The heading provider. It holds plain data; each call reads the widget
@@ -264,6 +264,16 @@ pub(super) fn set_value(shared: &Rc<Win32Content>, hwnd: HWND, value: f64) {
     }
 }
 
+/// Whether a change of `id`'s value is told now: a divider's moves with the window
+/// too, which is news only to who has the focus on it.
+fn told_without_focus(shared: &Win32Content, id: WidgetId, hwnd: HWND) -> bool {
+    let st = shared.state.borrow();
+    let role = st.widgets.get(&id.0).and_then(|w| w.a11y.role);
+    // SAFETY: plain query.
+    role != Some(AccessibilityRole::Separator)
+        || unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() } == hwnd
+}
+
 /// Widget `id`'s `AccessibilityRange` was `was`: tell whoever listens what
 /// its value is now.
 pub(super) fn range_changed(
@@ -285,7 +295,7 @@ pub(super) fn range_changed(
     let (Some(was), Some(now)) = (was, now) else {
         return;
     };
-    if !is_range(shared, hwnd) {
+    if !is_range(shared, hwnd) || !told_without_focus(shared, id, hwnd) {
         return;
     }
     let Some(provider) = provider(shared, hwnd, Role::Heading) else {
@@ -359,7 +369,7 @@ pub(super) fn press_value(shared: &Rc<Win32Content>, hwnd: HWND, value: f64) {
     }
 }
 
-/// The roles a range provider serves.
+/// The roles a range provider serves, for a surface that has limits.
 fn range_role(role: Option<AccessibilityRole>) -> Option<AccessibilityRole> {
     role.filter(|r| {
         matches!(
@@ -367,6 +377,8 @@ fn range_role(role: Option<AccessibilityRole>) -> Option<AccessibilityRole> {
             AccessibilityRole::Slider
                 | AccessibilityRole::ProgressIndicator
                 | AccessibilityRole::SpinButton
+                // A split view's divider, where it has a range.
+                | AccessibilityRole::Separator
         )
     })
 }
@@ -422,6 +434,7 @@ impl IRawElementProviderSimple_Impl for RangeProvider_Impl {
                 match r.role {
                     AccessibilityRole::ProgressIndicator => UIA_ProgressBarControlTypeId,
                     AccessibilityRole::SpinButton => UIA_SpinnerControlTypeId,
+                    AccessibilityRole::Separator => UIA_ThumbControlTypeId,
                     _ => UIA_SliderControlTypeId,
                 }
                 .0,

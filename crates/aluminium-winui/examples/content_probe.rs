@@ -303,6 +303,7 @@ mod probe {
             "web-tree" => tree_cases::tree(),
             "web-tree-plain" => tree_cases::tree_plain(),
             "menu-wheel" => wheel_cases::wheel(),
+            "split-wheel" => wheel_cases::beside_a_divider(),
             "menu-outside" => menu_cases::outside(),
             "menu-asked" => menu_cases::asked_in_content(),
             "menu-asked-plain" => menu_cases::asked_plain(),

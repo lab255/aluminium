@@ -1602,7 +1602,15 @@ fn the_gallery_ui_automation_tree_equals_the_headless_a11y_tree() {
     // The reference declares the backend's capabilities, so the core
     // composes the same toolbar and split view for both.
     let capabilities = driver.core().capabilities();
-    let mut headless = HeadlessUi::from_core(UiCore::new(app()), capabilities);
+    // And its metrics: the sidebar is as wide, which its divider tells.
+    let core = UiCore::new(app());
+    let metrics = {
+        let kit = &driver.session().shared.kit;
+        let dpi = kit.measure_dpi.get();
+        super::metrics::Win32Metrics::measure(kit.hinstance, &kit.face, dpi)
+    };
+    core.set_metrics(metrics);
+    let mut headless = HeadlessUi::from_core(core, capabilities);
     let batch = headless.core().init();
     headless.apply_mutations(batch);
     let native = driver.a11y_tree().expect("UI Automation dump");
