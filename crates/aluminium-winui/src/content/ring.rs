@@ -1,5 +1,7 @@
 //! Where the focus ring of a surface is, and when: while the keyboard is used,
-//! as Windows keeps it for each window (`cues.rs` of the shell). The controls
+//! as Windows keeps it for each window (`cues.rs` of the shell, which has the
+//! rule, "The ring follows what was used last" in `docs/BACKEND_CONTRACT.md`).
+//! A surface that is to have none (`Prop::FocusRing`) has none. The controls
 //! of XAML show their own.
 
 use std::rc::Rc;
@@ -8,6 +10,7 @@ use aluminium_core::protocol::{
     AccessibilityRole, ColorValue, NativeParent, Rect, Rgba, WidgetId, WidgetKind,
 };
 use aluminium_core::theme::{focused_row, ColorToken, FocusRingBands, FocusRow, ThemePlace};
+use aluminium_core::SurfaceCounts;
 use aluminium_windows::line::{readable_on, View};
 use windows::Win32::Foundation::{HWND, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetSysColor, COLOR_WINDOW, COLOR_WINDOWTEXT, SYS_COLOR_INDEX};
@@ -31,12 +34,34 @@ pub(super) struct Shown {
     control: Option<WidgetId>,
 }
 
+impl Shown {
+    pub(super) fn shows(&self) -> Option<WidgetId> {
+        self.ring.map(|(id, _)| id)
+    }
+}
+
+/// The key that was pressed last, and what was open then.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Pressed {
+    pub(super) surfaces: SurfaceCounts,
+    pub(super) escape: bool,
+}
+
+/// Whether the last key closed a dialog or a popover and opened none: then it
+/// does not count, though the focus moved back. Escape only ever closes.
+fn only_closed(content: &WinUiContent) -> bool {
+    let (was, now) = (content.key.get(), content.shell.core().surface_counts());
+    let closed = was.escape || now.closed != was.surfaces.closed;
+    closed && now.opened == was.surfaces.opened
+}
+
 /// The core is in the middle of something: what shows stays until the batch
 /// that follows.
 struct Busy;
 
-/// A press of the pointer in `window`: the keyboard is not used any more. The
-/// shell sees none of them, as they go to a window of XAML's.
+/// A press of the pointer in `window`, whatever has it: the keyboard is not
+/// used any more. The shell sees none of them, as they go to a window of
+/// XAML's.
 pub(super) fn pressed(content: &WinUiContent, window: &Window) {
     content.by_key.set(false);
     content.by_own_key.set(false);
@@ -52,7 +77,8 @@ pub(super) fn used(window: &Window) {
 /// where that was, whichever key it is.
 pub(super) fn answered(content: &WinUiContent) {
     let window = content.asked.take().and_then(|id| content.window(id));
-    if let Some(window) = window.filter(|_| content.shell.core().key_consumed()) {
+    let counts = || content.shell.core().key_consumed() && !only_closed(content);
+    if let Some(window) = window.filter(|_| counts()) {
         set_cues(window.hwnd, true);
     }
 }
@@ -63,11 +89,17 @@ pub(super) fn update(content: &WinUiContent) {
     // The queue is empty: what follows is no work of that key.
     let by_key = content.by_key.replace(false);
     content.by_own_key.set(false);
-    let (on, control) = match focused(content) {
+    let focused = focused(content);
+    // A list says it for its rows.
+    let hidden = focused
+        .as_ref()
+        .is_some_and(|(_, widget)| !widget.focus_ring.get().or_platform(true));
+    let (on, control) = match focused {
         Some((window, widget)) => match surface(content, &widget) {
             Some(on) => {
                 // A key moved it: the ring shows where it is now.
-                if by_key && content.ring.borrow().on != Some(on) {
+                let moved = content.ring.borrow().on != Some(on);
+                if by_key && moved && !only_closed(content) {
                     set_cues(window.hwnd, true);
                 }
                 (Some(on), None)
@@ -87,7 +119,7 @@ pub(super) fn update(content: &WinUiContent) {
         let mut shown = content.ring.borrow_mut();
         (shown.on, shown.control) = (on, control);
     }
-    let now = match on.map(|on| ring_on(content, on)) {
+    let now = match on.filter(|_| !hidden).map(|on| ring_on(content, on)) {
         Some(Err(Busy)) => return,
         Some(Ok(ring)) => ring,
         None => None,

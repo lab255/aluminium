@@ -88,9 +88,6 @@ impl Window {
         let pressed = ui.PointerPressed(handler!(move |args: PointerRoutedEventArgs| {
             let _ = args.SetHandled(true);
             let Some(of) = of.upgrade() else { return };
-            if let Some(window) = of.window(id) {
-                ring::pressed(&of, &window);
-            }
             // The move there may be in it.
             hover::passed(&of, id, args);
             // An event XAML cannot say anything about any more is no event.
@@ -117,6 +114,9 @@ impl Window {
         let any_press = source.PointerPressed(handler!(move |args: PointerEventArgs| {
             if let Some(of) = of.upgrade() {
                 of.menu_keys.pressed();
+                if let Some(window) = of.window(id) {
+                    ring::pressed(&of, &window);
+                }
                 of.shell.pressed(id);
                 let at = args.CurrentPoint().and_then(|point| point.Position());
                 if let Ok(at) = at {

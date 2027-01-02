@@ -1,0 +1,56 @@
+//! For `content_probe`: when the focus ring shows. `ring-sidebar` and
+//! `ring-list` are the cases every backend has
+//! (`aluminium-core/tests/common/ring_rule.rs`), `ring-said` is
+//! `Prop::FocusRing`.
+
+use aluminium_core::inspect::BackendTestDriver;
+use aluminium_core::protocol::{Appearance, Rect, WidgetId};
+use aluminium_winui::WinUiTestDriver;
+
+use super::driver_cases::settle;
+use super::ring_rule::{app, check_arrows, check_said, saying_app, Over, Rings, MAIN};
+use super::*;
+
+impl Rings for WinUiTestDriver {
+    fn ids(&self) -> Vec<WidgetId> {
+        self.widgets()
+    }
+    fn focus(&self) -> Option<WidgetId> {
+        self.focused()
+    }
+    fn ring(&self) -> Option<WidgetId> {
+        self.focus_ring()
+    }
+    fn in_window(&self, id: WidgetId) -> Rect {
+        WinUiTestDriver::in_window(self, id).expect("a widget")
+    }
+    fn key(&mut self, key: Key, modifiers: Modifiers) {
+        self.key_press(MAIN, key, modifiers).expect("the key");
+    }
+    fn menu_is_open(&self) -> bool {
+        shown(None, w!("AluminiumMenu")).is_some()
+    }
+}
+
+fn start(app: App) -> WinUiTestDriver {
+    let mut d = WinUiTestDriver::new(app).expect("a driver");
+    let light = Some(Appearance::Light);
+    d.simulate_system_appearance(light).expect("light");
+    settle(&mut d);
+    d
+}
+
+pub fn rows(side: bool) {
+    let mut d = start(app());
+    check_arrows(&mut d, side);
+    for over in [Over::Dialog, Over::Popover, Over::Menu] {
+        let wrong = ring_rule::check(&mut d, side, over);
+        check(&format!("over a {over:?}"), wrong.is_empty(), wrong);
+    }
+}
+
+pub fn said() {
+    let mut d = start(saying_app());
+    check_said(&mut d);
+    check("the app says it", true, ());
+}

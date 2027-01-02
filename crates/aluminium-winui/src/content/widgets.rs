@@ -7,8 +7,9 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use aluminium_core::protocol::{
-    AccessibilityRole, ButtonRole, CellKey, ColorValue, Event, Key, ModalToolbar, Modifiers,
-    Mutation, NativeParent, Prop, Rect, Rgba, Shortcut, TableLook, WidgetId, WidgetKind, WindowId,
+    AccessibilityRole, ButtonRole, CellKey, ColorValue, Event, FocusRingVisibility, Key,
+    ModalToolbar, Modifiers, Mutation, NativeParent, Prop, Rect, Rgba, Shortcut, TableLook,
+    WidgetId, WidgetKind, WindowId,
 };
 use aluminium_windows::line::{focused_key, Bounds, Focused, FocusedKey, KeyButton, Shell};
 use aluminium_windows::table_rules::table_of;
@@ -59,6 +60,8 @@ pub(super) struct Widget {
     /// toolbar.
     modal: Cell<bool>,
     pub(super) modal_toolbar: Cell<ModalToolbar>,
+    /// Whether a surface has a focus ring (`ring.rs`).
+    pub(super) focus_ring: Cell<FocusRingVisibility>,
     /// A surface that is the box of the field in it.
     chrome: Cell<bool>,
     named: RefCell<Named>,
@@ -377,6 +380,7 @@ fn create(
         fill: Cell::new(Rgba::new(0, 0, 0, 0)),
         modal: Cell::new(false),
         modal_toolbar: Cell::default(),
+        focus_ring: Cell::default(),
         chrome: Cell::new(false),
         named: RefCell::default(),
         role: Cell::new(ButtonRole::Normal),
@@ -579,8 +583,7 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
                 false => KeyboardNavigationMode::Local,
             })?;
         }
-        // Not yet: a surface has the ring that every one has (`ring.rs`).
-        Prop::FocusRing(_) => {}
+        Prop::FocusRing(ring) => widget.focus_ring.set(ring),
         Prop::ModalToolbar(toolbar) => widget.modal_toolbar.set(toolbar),
         Prop::KeyEquivalent(shortcut) => widget.equivalent.set(Some(shortcut)),
         prop => {

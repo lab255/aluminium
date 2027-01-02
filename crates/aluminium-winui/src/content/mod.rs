@@ -46,7 +46,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
 use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
+use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_ESCAPE, VK_TAB};
 use ::windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_POINTERDOWN,
     WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_UPDATEUISTATE,
@@ -168,6 +168,7 @@ struct WinUiContent {
     web: RefCell<WebViews<WinUiContent>>,
     /// The user's last input was a key, and whether XAML knows nothing of it.
     by_key: Cell<bool>,
+    key: Cell<ring::Pressed>,
     by_own_key: Cell<bool>,
     /// That key was Tab, and whether it was back.
     tab: Cell<Option<bool>>,
@@ -266,6 +267,7 @@ impl WinUiContent {
             ring: Default::default(),
             web: Default::default(),
             by_key: Cell::new(false),
+            key: Cell::default(),
             menu_keys: MenuKeys::default(),
             by_own_key: Cell::new(false),
             tab: Cell::default(),
@@ -685,6 +687,10 @@ impl Content for WinUiContent {
         keys::see(msg);
         if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
             self.by_key.set(true);
+            self.key.set(ring::Pressed {
+                surfaces: self.shell.core().surface_counts(),
+                escape: msg.wParam.0 == usize::from(VK_ESCAPE.0),
+            });
             self.by_own_key.set(false);
             let is_tab = msg.wParam.0 == usize::from(VK_TAB.0);
             self.tab.set(is_tab.then(windows::is_shift_down));
