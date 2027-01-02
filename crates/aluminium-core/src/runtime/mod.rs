@@ -23,7 +23,7 @@ use crate::protocol::{
 };
 use crate::reactive::{dispose_scope, Scope, Signal};
 use crate::view::Handlers;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
@@ -443,6 +443,9 @@ pub struct UiCore {
     /// The native row step's dispatcher (`rows/step.rs`), outside `inner`
     /// so a request made while it runs needs no borrow.
     row_step: Rc<crate::rows::RowStep>,
+    /// The count that `inner` keeps, outside it, so that reading it needs no
+    /// borrow (`focus_ring.rs`).
+    surfaces: Rc<Cell<SurfaceCounts>>,
 }
 
 impl UiCore {
@@ -493,6 +496,7 @@ impl UiCore {
             owners: Default::default(),
             shell_ops: Default::default(),
         }));
+        let surfaces = inner.borrow().presentation.chrome.surfaces.clone();
         let core = UiCore {
             _queue: Rc::new(client::QueueOwner {
                 shared,
@@ -501,6 +505,7 @@ impl UiCore {
             inner,
             app,
             row_step: Rc::default(),
+            surfaces,
         };
         if cfg!(debug_assertions) {
             crate::headless::detached::trace_core(&core);
