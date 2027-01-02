@@ -4,7 +4,7 @@ use aluminium_core::inspect::NativeAction;
 use aluminium_core::protocol::{
     AccessibilityAction, Date, Key, Modifiers, PointerButton, WidgetId, WidgetKind,
 };
-use aluminium_windows::line::{Content, Focused};
+use aluminium_windows::line::Focused;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
 use windows_core::Interface;
 
@@ -206,7 +206,7 @@ impl WinUiTestDriver {
         if self.focused() == Some(id) {
             return Ok(());
         }
-        match self.content.focus(id) {
+        match self.content.give_focus(id, self.content.by_own_key.get()) {
             Focused::Moved => {}
             _ => return Err("XAML has not loaded it yet".into()),
         }

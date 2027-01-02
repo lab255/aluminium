@@ -11,7 +11,9 @@ use windows::core::w;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, VK_ESCAPE, VK_F10, VK_RETURN, VK_SHIFT, VK_TAB,
 };
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_KEYDOWN, WM_KEYUP};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetAncestor, PostMessageW, GA_ROOT, WM_KEYDOWN, WM_KEYUP,
+};
 
 use super::driver_cases::settle;
 use super::menu_cases::shown;
@@ -36,6 +38,8 @@ impl Rings for WinUiTestDriver {
         // Windows has F10 as a system key, which the driver's is not, and XAML
         // asks for a menu with no other.
         if (key, modifiers) == (Key::F(10), Modifiers::SHIFT) {
+            // SAFETY: plain queries.
+            desk::keys_to(unsafe { GetAncestor(GetFocus(), GA_ROOT) });
             return desk::key_with(VK_F10, Some(VK_SHIFT));
         }
         self.key_press(MAIN, key, modifiers).expect("the key");
