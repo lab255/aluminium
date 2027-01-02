@@ -1306,6 +1306,16 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         }
     }
 
+    /// The native frame, without the header that every backend draws.
+    fn table_room(&self, id: WidgetId) -> Result<f32, String> {
+        let header = self.shadow.table_header(id)?;
+        Ok(self.window_frame(id)?.1.height - header)
+    }
+
+    fn return_key(&self) -> aluminium_core::theme::ReturnKey {
+        self.shadow.return_key()
+    }
+
     /// The native rows in view, which must equal the reference's.
     fn table_rows_in_view(&self, id: WidgetId) -> Result<Vec<u32>, String> {
         let have = BackendTestDriver::table_rows_in_view(&self.driver, id).map_err(refused)?;
