@@ -308,6 +308,7 @@ impl GtkTestDriver {
         if !data.enabled {
             return Ok(());
         }
+        super::cues::clicked(&self.shared, window);
         match widget {
             ItemWidget::Button(b) => b.emit_clicked(),
             ItemWidget::Toggle(t) => t.set_active(!t.is_active()),

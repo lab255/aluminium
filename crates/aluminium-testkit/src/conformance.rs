@@ -646,6 +646,7 @@ pub fn scenarios() -> Vec<Scenario> {
         scroll(),
         form(),
         radio_click_focus(),
+        segment_click_focus(),
         radio_press_cut("radio-press-cut-bottom", Cut::Bottom),
         radio_press_cut("radio-press-cut-top", Cut::Top),
         window_resize_and_close(),
@@ -703,6 +704,9 @@ pub fn scenarios() -> Vec<Scenario> {
         icons(),
         surface_roles(),
         split_view(),
+        split_view_keys(),
+        split_view_beside(),
+        split_view_fixed(),
         web_view(),
         web_download(),
         web_download_limit(),
@@ -1189,13 +1193,7 @@ fn radio_click_focus() -> Scenario {
                     format!("volume {} size {}", volume.get(), size.get())
                 }))
                 .child(Text::dynamic(move || {
-                    let went = (volume.get(), size.get()) == after_key;
-                    let text = if went {
-                        "as the system does"
-                    } else {
-                        "not yet"
-                    };
-                    text.to_string()
+                    as_the_system_does((volume.get(), size.get()) == after_key)
                 }))
                 .into()
         })
@@ -1207,6 +1205,15 @@ fn radio_click_focus() -> Scenario {
     .expect_shown("volume 4 size 1")
     .key(Key::ArrowDown)
     .expect_shown("as the system does")
+}
+
+fn as_the_system_does(went: bool) -> String {
+    let text = if went {
+        "as the system does"
+    } else {
+        "not yet"
+    };
+    text.to_string()
 }
 
 /// What a [`radio_press_cut`] group has out of sight.
@@ -1281,6 +1288,52 @@ fn radio_press_cut(name: &str, cut: Cut) -> Scenario {
 fn click_takes_focus() -> bool {
     let platform = use_theme().with(|t| t.idiom.platform);
     platform != aluminium_core::Platform::MacOS
+}
+
+/// A click on a segment gives the segmented control the focus on Windows and GNOME:
+/// the next arrow key chooses in it, and the field that had the focus keeps its text
+/// and is told that it lost it. On Apple's systems the field keeps the focus.
+fn segment_click_focus() -> Scenario {
+    Scenario::new("segment-click-focus", || {
+        window("Click a segment", || {
+            let (text, shown) = (signal(String::new()), signal(0));
+            let told = signal(String::new());
+            let after_key = match click_takes_focus() {
+                true => ("+-", 2),
+                false => ("+", 1),
+            };
+            Column::new()
+                .gap(12.0)
+                .padding(16.0)
+                .child(
+                    TextInput::new()
+                        .bind(text)
+                        .on_focus(move |f| told.update(|t| t.push(if f { '+' } else { '-' })))
+                        .test_id("field"),
+                )
+                .child(
+                    aluminium_core::controls::Segmented::new(["List", "Grid", "Map"])
+                        .bind(shown)
+                        .test_id("segments"),
+                )
+                .child(Text::dynamic(move || {
+                    format!("{} segment {}", text.get(), shown.get())
+                }))
+                .child(Text::dynamic(move || {
+                    let went = (&*told.get(), shown.get()) == after_key;
+                    as_the_system_does(went)
+                }))
+                .into()
+        })
+    })
+    .focus(Locator::test_id("field"))
+    .type_text(Locator::test_id("field"), "ab")
+    .expect_shown("ab segment 0")
+    .pointer_click(Locator::text("Grid"))
+    .expect_shown("ab segment 1")
+    .key(Key::ArrowRight)
+    .expect_shown("as the system does")
+    .expect(Locator::test_id("field"), Expect::Text("ab".into()))
 }
 
 /// `WindowResized` and `WindowCloseRequested` through the native window.
@@ -2803,6 +2856,9 @@ fn pointer() -> Scenario {
     .pointer_down(26.0, 36.0, primary)
     .pointer_cancel()
     .expect_shown("pointer Cancel 10,20 Some(Primary) ok")
+    // The user lets go in the end, which the pad hears nothing of.
+    .pointer_up(26.0, 36.0, primary)
+    .expect_shown("pointer Cancel 10,20 Some(Primary) ok")
 }
 
 /// How far (in points) a reported pointer coordinate may be from the
@@ -3188,6 +3244,122 @@ fn split_view() -> Scenario {
     })
     .drag_split_divider(Locator::test_id("split"), 0, 260.0)
     .expect_shown("sidebar Some(260.0)")
+}
+
+/// A split view's divider by the keys and by assistive technology: Tab reaches it
+/// between the panes, the arrows, Home and End move it, and Return collapses the
+/// pane and shows it again, with the focus where it was.
+fn split_view_keys() -> Scenario {
+    let divider = || Locator::test_id("split-divider-0");
+    Scenario::new("split-view-keys", || {
+        App::new().window(
+            Window::new("Split keys", || {
+                let told = signal(String::from("nothing"));
+                let content = Column::new()
+                    .child(Button::new("In the content"))
+                    .child(Text::dynamic(move || told.get()).test_id("told"));
+                SplitView::new()
+                    .pane(
+                        Pane::new(Button::new("In the sidebar"))
+                            .label("Sidebar")
+                            .size(200.0)
+                            .limits(150.0, 400.0)
+                            .collapsible(),
+                    )
+                    .pane(Pane::new(content).limits(200.0, f32::INFINITY))
+                    .on_change(move |change| {
+                        told.set(match change.collapsed[0] {
+                            true => "collapsed".to_string(),
+                            false => format!("{} wide", change.sizes[0]),
+                        })
+                    })
+                    .test_id("split")
+                    .into()
+            })
+            .size(800.0, 400.0),
+        )
+    })
+    .with_capabilities(|c| c.split_views = false)
+    .focus("In the sidebar")
+    .key(Key::Tab)
+    .expect_focused(divider(), true)
+    .key(Key::ArrowRight)
+    .expect_text(Locator::test_id("told"), "210 wide")
+    .key_with(Key::ArrowLeft, Modifiers::SHIFT)
+    .expect_text(Locator::test_id("told"), "209 wide")
+    .a11y("at 209 points")
+    .key(Key::End)
+    .expect_text(Locator::test_id("told"), "400 wide")
+    .key(Key::Home)
+    .expect_text(Locator::test_id("told"), "150 wide")
+    .key(Key::Enter)
+    .expect_text(Locator::test_id("told"), "collapsed")
+    .expect_focused(divider(), true)
+    .a11y("collapsed")
+    .key(Key::Enter)
+    .expect_text(Locator::test_id("told"), "150 wide")
+    .expect_focused(divider(), true)
+    .adjust_accessibility(divider(), 222.0)
+    .expect_text(Locator::test_id("told"), "222 wide")
+    .key(Key::Tab)
+    .expect_focused("In the content", true)
+}
+
+/// `SplitDividers::Fixed` on a `NavigationSplit`: the sidebar still goes in a narrow
+/// window, Show Sidebar shows it over the content, and it is back in a wide one.
+fn split_view_fixed() -> Scenario {
+    use aluminium_core::components::shell::NavigationSplit;
+    Scenario::new("split-view-fixed", || {
+        App::new().window(
+            Window::new("Fixed", || {
+                NavigationSplit::new(|| Text::new("the sidebar"), || Text::new("the content"))
+                    .dividers(aluminium_core::SplitDividers::Fixed)
+                    .into()
+            })
+            .size(800.0, 400.0),
+        )
+    })
+    .expect_shown("the sidebar")
+    .resize(900.0, 400.0)
+    .expect_shown("the sidebar")
+    .resize(500.0, 400.0)
+    .expect_hidden_text("the sidebar")
+    .click(Locator::Label("Show Sidebar".into()))
+    .expect_shown("the sidebar")
+    .resize(900.0, 400.0)
+    .expect_shown("the sidebar")
+}
+
+/// What touches a split view's divider loses no more than three points to it, and on Windows two.
+fn split_view_beside() -> Scenario {
+    let primary = PointerPress::new(PointerButton::Primary);
+    Scenario::new("split-view-beside", || {
+        App::new().window(
+            Window::new("Beside", || {
+                let presses = signal(0);
+                let row = Surface::new()
+                    .height(40.0)
+                    .background(Rgba::rgb(220, 220, 220))
+                    .on_pointer_events(PointerMask::PRESS, move |e| {
+                        if e.phase == PointerPhase::Down {
+                            presses.update(|n| *n += 1);
+                        }
+                    });
+                let sidebar = Column::new()
+                    .child(row)
+                    .child(Text::dynamic(move || format!("presses {}", presses.get())));
+                SplitView::new()
+                    .pane(Pane::new(sidebar).size(200.0).limits(150.0, 400.0))
+                    .pane(Pane::new(Text::new("content")).limits(200.0, f32::INFINITY))
+                    .test_id("split")
+                    .into()
+            })
+            .size(600.0, 300.0),
+        )
+    })
+    .pointer_down(196.0, 20.0, primary)
+    .pointer_up(196.0, 20.0, primary)
+    .expect_shown("presses 1")
 }
 
 /// `Url`, `NavigationRequested`, `DecideNavigation`, `WebViewNavigated`,
@@ -4405,8 +4577,7 @@ fn color_picker_drag() -> Scenario {
     .pointer_cancel()
     .pointer_move(4.0, 220.0)
     .expect_shown("tint 400")
-    // The user lets go in the end. (Left down, an X server keeps the button
-    // pressed for the scenario after this one.)
+    // The user lets go in the end.
     .pointer_up(4.0, 220.0, primary)
     .expect_shown("tint 400")
 }
@@ -5064,6 +5235,7 @@ mod tests {
             "color-picker-flyout",
             "table-sort",
             "radio-click-focus",
+            "segment-click-focus",
             "radio-press-cut-bottom",
             "radio-press-cut-top",
         ] {

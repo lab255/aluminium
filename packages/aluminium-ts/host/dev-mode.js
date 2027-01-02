@@ -128,7 +128,12 @@ export function createDevMode(native, options = {}) {
   return {
     handle,
     client: (clientOptions) => openClient(native, handle, clientOptions),
-    /** For the runner. */
+    /**
+     * For the runner, which sets it once for each start: the first version did
+     * not start, and another one of its files may. So it is for the session to
+     * say why, and for whoever drives the app to wait for a save.
+     */
+    waiting: false,
     bind: (app, link) => JSON.parse(native.bind(handle, app, JSON.stringify(link))),
     failed: (error) => native.reply(handle, JSON.stringify({ type: 'failed', error })),
     stopped: () => native.stopped(handle),

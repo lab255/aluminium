@@ -1192,9 +1192,9 @@ impl CellView {
 
     /// What `input` pressed moved to `at`.
     pub(super) fn moved(&self, input: &Rc<Input>, at: (f64, f64), mods: Modifiers) {
-        if let Some((button, clicks)) = self.pressed_by(input) {
+        if let Some((button, _)) = self.pressed_by(input) {
             let button = protocol_button(button);
-            self.send_pointer(PointerPhase::Move, at, button, mods, clicks);
+            self.send_pointer(PointerPhase::Move, at, button, mods, 0);
         }
     }
 
@@ -1214,7 +1214,7 @@ impl CellView {
         };
         if let Some((button, _)) = self.let_go(input).filter(|_| reported) {
             let button = protocol_button(button);
-            self.send_pointer(PointerPhase::Cancel, at, button, Modifiers::NONE, 1);
+            self.send_pointer(PointerPhase::Cancel, at, button, Modifiers::NONE, 0);
         }
     }
 
@@ -1277,7 +1277,7 @@ impl CellView {
         let event = PointerEvent::new(self.id(), phase, x as f32, y as f32)
             .button(button)
             .modifiers(modifiers)
-            .click_count(clicks.max(1));
+            .click_count(clicks);
         self.send(Event::Pointer(event));
     }
 

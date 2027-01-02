@@ -368,8 +368,6 @@ fn the_ring_shows_the_last_step_of_what_is_animated_under_its_surface() {
 /// goes with it, and there is one at a time.
 #[test]
 fn the_ring_goes_with_the_focus_to_another_window() {
-    use windows::Win32::Foundation::WPARAM;
-    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CHANGEUISTATE};
     const TWO: WindowId = WindowId(2);
     let _serial = serial();
     let window = |name: &'static str| {
@@ -383,12 +381,7 @@ fn the_ring_goes_with_the_focus_to_another_window() {
     let mut driver = Win32TestDriver::new(app).unwrap();
     driver.pump(SETTLE);
     for w in [W, TWO] {
-        // UIS_CLEAR, UISF_HIDEFOCUS: as the keyboard does.
-        // SAFETY: a plain notification to a live window of this thread.
-        unsafe {
-            let cues = Some(WPARAM(2 | (1 << 16)));
-            SendMessageW(driver.window_hwnd(w).unwrap(), WM_CHANGEUISTATE, cues, None);
-        }
+        super::cues::set(driver.window_hwnd(w).unwrap(), true);
     }
     let boxes = with_role(&driver, AccessibilityRole::Checkbox);
     let of = |driver: &Win32TestDriver, w: WindowId| {

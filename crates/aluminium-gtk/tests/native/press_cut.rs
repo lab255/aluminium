@@ -1,6 +1,7 @@
 //! A press on a part of a control that a scroll view does not show whole.
 
 use crate::harness::Case;
+use aluminium_core::controls::Segmented;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, PointerPress};
 use aluminium_core::prelude::*;
 use aluminium_core::{WidgetId, WindowId};
@@ -19,6 +20,7 @@ const ROWS: [&str; 6] = ["Row 1", "Row 2", "Row 3", "Row 4", "Row 5", "Row 6"];
 pub const CASES: &[Case] = &[
     ("a_press_on_a_cut_radio_group", a_press_on_a_cut_group),
     ("a_press_on_a_cut_native_radio_group", a_native_one),
+    ("a_press_on_a_segment_gives_the_focus", a_segment),
 ];
 
 struct Page {
@@ -147,4 +149,40 @@ fn a_native_one() {
     for top in [false, true] {
         check(ControlStyle::Native, top);
     }
+}
+
+/// Of a drawn segmented control, which a scroll view cuts through.
+fn a_segment() {
+    let picked = Rc::new(Cell::new(9));
+    let told = picked.clone();
+    let window = move || {
+        let told = told.clone();
+        let control = Segmented::new(["One", "Two"]).on_select(move |index| told.set(index));
+        let page = Column::new()
+            .child(Surface::new().height(90.0))
+            .child(control);
+        Column::new()
+            .child(Scroll::new(page).height(100.0))
+            .child(TextInput::new())
+            .into()
+    };
+    let app = App::new().window(Window::new("Segments", window).size(300.0, 300.0));
+    let mut driver = GtkTestDriver::new(app).expect("GTK driver");
+    driver.pump(SETTLE);
+    // The scroll view round what has the focus.
+    let around = |driver: &GtkTestDriver| {
+        let widget = driver.native_widget(driver.focused()?)?;
+        let view = widget.ancestor(gtk4::Viewport::static_type());
+        view.and_downcast::<gtk4::Viewport>()
+    };
+    assert!(around(&driver).is_none());
+    let press = PointerPress::new(PointerButton::Primary);
+    driver.pointer_down(MAIN, 225.0, 96.0, press).expect("down");
+    driver.pump(HELD);
+    let view = around(&driver).expect("the control has no focus");
+    let at = || view.vadjustment().expect("its adjustment").value();
+    assert_eq!(at(), 0.0, "scrolled under the pointer");
+    driver.pointer_up(MAIN, 225.0, 96.0, press).expect("up");
+    driver.pump(SETTLE);
+    assert_eq!((at(), picked.get()), (0.0, 1));
 }

@@ -468,6 +468,13 @@ impl ShellDriver {
         }
     }
 
+    /// Show or hide the focus visual and the underlined letters of the
+    /// top-level window `hwnd`, as a key or a press there would. Sending
+    /// `WM_CHANGEUISTATE` does not: a window takes it from the backend only.
+    pub fn set_cues(&self, hwnd: HWND, shown: bool) {
+        super::cues::pin(hwnd, shown);
+    }
+
     /// The top-level window of `window`, while it is open.
     pub fn window_hwnd(&self, window: WindowId) -> Option<HWND> {
         self.session

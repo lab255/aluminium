@@ -597,7 +597,8 @@ the place changes.
 
 The same kind as `TextInput` (`kinds/text_input.rs`), with what section 5 says of
 edits, writes and compositions. Tested by `content_probe area-text`, `area-keys`,
-`area-tab`, `area-writes`, `area-dialog`, `area-kept`, `area-scroll` and
+`area-tab`, `area-tab-dialog`, `area-tab-sheet`, `area-tab-popover`,
+`area-tab-above`, `area-writes`, `area-dialog`, `area-kept`, `area-scroll` and
 `area-looks`, on GitHub's runners with Windows App SDK 2.7.2; an input method there is one of
 the tests' own.
 

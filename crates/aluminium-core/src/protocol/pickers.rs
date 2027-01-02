@@ -475,7 +475,8 @@ impl LinearGradient {
 
 /// A value assistive technology can read and adjust on a `Surface` with a
 /// `Slider` or `SpinButton` role ([`Prop::AccessibilityRange`](super::Prop::AccessibilityRange)):
-/// a drawn colour square, a colour panel's sliders, a date segment.
+/// a drawn colour square, a colour panel's sliders, a date segment; and, where the
+/// backend has no split views, with the `Separator` role: a divider the core makes.
 /// Stepping adds or subtracts `step`; the core clamps.
 #[derive(Clone, PartialEq, Debug)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]

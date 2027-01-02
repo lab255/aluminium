@@ -529,19 +529,9 @@ pub(super) fn create_window(
         created.map_err(|e| AluError::Backend(format!("CreateWindowExW(window) failed: {e}")))?;
     // It has the focus itself when no control does.
     super::input_method::keep_out(hwnd);
-    // Keyboard cues as a dialog has them: hidden after mouse input, shown
-    // once the keyboard is used (Tab, an arrow, Alt). Fluent's focus
-    // visual (`draw::paint_focus_visual`) shows for keyboard focus only.
-    const UIS_INITIALIZE: usize = 3;
-    // SAFETY: hwnd is live; a plain notification.
-    unsafe {
-        let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(
-            hwnd,
-            windows::Win32::UI::WindowsAndMessaging::WM_CHANGEUISTATE,
-            Some(windows::Win32::Foundation::WPARAM(UIS_INITIALIZE)),
-            None,
-        );
-    }
+    // Fluent's focus visual (`draw::paint_focus_visual`) shows once the
+    // keyboard is used.
+    super::cues::start(hwnd);
 
     // The window may have landed on a monitor whose DPI differs from the
     // system DPI; re-derive the outer size so the content area is exact.

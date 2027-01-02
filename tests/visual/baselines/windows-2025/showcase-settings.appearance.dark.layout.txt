@@ -24,66 +24,68 @@ window 1 "Appearance" 820x600
           Label #22 "Advanced" [36,9 260x19]
           Surface #23 [3,10 3x16]
   Divider #24 [320,0 1x600]
-  Scroll #94 [321,0 499x600]
-    Label #95 "Appearance" [24,24 451x37]
-    Surface #96 [24,69 0x0] hidden
-    Surface #97 [24,69 451x68]
-    Label #98 "Theme" [24,69 0x0] hidden
-    Label #99 "Theme" [40,71 0x0] hidden
-    Label #100 "Theme" [40,94 43x19]
-    Surface #101 [273,87 186x32]
-      Surface #102 [2,2 70x28]
-        Label #103 "System" [12,5 46x19]
-      Surface #104 [72,2 57x28]
-        Label #105 "Light" [12,5 33x19]
-      Surface #106 [129,2 55x28]
-        Label #107 "Dark" [12,5 31x19]
-    Divider #108 [24,137 0x0] hidden
-    Surface #109 [24,141 451x68]
-    Label #110 "Accent colour" [24,69 0x0] hidden
-    Label #111 "Accent colour" [40,143 0x0] hidden
-    Label #112 "Accent colour" [40,166 85x19]
-    Surface #113 [227,159 32x32]
-      Surface #114 [6,6 20x20]
-        Shape #115 [4,4 12x12]
-    Surface #116 [267,159 32x32]
-      Surface #117 [6,6 20x20]
-    Surface #118 [307,159 32x32]
+  Surface #25 [318,0 7x600]
+  Scroll #96 [321,0 499x600]
+    Label #97 "Appearance" [24,24 451x37]
+    Surface #98 [24,69 0x0] hidden
+    Surface #99 [24,69 451x68]
+    Label #100 "Theme" [24,69 0x0] hidden
+    Label #101 "Theme" [40,71 0x0] hidden
+    Label #102 "Theme" [40,94 43x19]
+    Surface #103 [273,87 186x32]
+      Surface #104 [2,2 70x28]
+        Label #105 "System" [12,5 46x19]
+      Surface #106 [72,2 57x28]
+        Label #107 "Light" [12,5 33x19]
+      Surface #108 [129,2 55x28]
+        Label #109 "Dark" [12,5 31x19]
+    Divider #110 [24,137 0x0] hidden
+    Surface #111 [24,141 451x68]
+    Label #112 "Accent colour" [24,69 0x0] hidden
+    Label #113 "Accent colour" [40,143 0x0] hidden
+    Label #114 "Accent colour" [40,166 85x19]
+    Surface #115 [227,159 32x32]
+      Surface #116 [6,6 20x20]
+        Shape #117 [4,4 12x12]
+    Surface #118 [267,159 32x32]
       Surface #119 [6,6 20x20]
-    Surface #120 [347,159 32x32]
+    Surface #120 [307,159 32x32]
       Surface #121 [6,6 20x20]
-    Surface #122 [387,159 32x32]
+    Surface #122 [347,159 32x32]
       Surface #123 [6,6 20x20]
-    Surface #124 [427,159 32x32]
+    Surface #124 [387,159 32x32]
       Surface #125 [6,6 20x20]
-    Divider #126 [24,209 0x0] hidden
-    Surface #127 [24,213 451x68]
-    Label #128 "Text size" [24,69 0x0] hidden
-    Label #129 "Text size" [40,215 0x0] hidden
-    Label #130 "Text size" [40,238 52x19]
-    Surface #131 [239,231 180x32]
-      Surface #132 [0,14 46x4]
-      Surface #133 [46,6 20x20]
-      Surface #134 [66,14 114x4]
-    Label #135 "14 pt" [427,238 32x19]
-    Divider #136 [24,281 0x0] hidden
-    Surface #137 [24,285 451x68]
-    Label #138 "Sidebar icon size" [24,69 0x0] hidden
-    Label #139 "Sidebar icon size" [40,287 0x0] hidden
-    Label #140 "Sidebar icon size" [40,309 102x19]
-    Surface #141 [360,303 99x32]
-      Label #142 "Medium" [12,7 53x19]
-      Shape #143 [73,9 14x14]
-    Divider #144 [24,353 0x0] hidden
-    Surface #145 [24,357 451x68]
-    Label #146 "Reduce motion" [24,69 0x0] hidden
-    Label #147 "Reduce motion" [40,365 0x0] hidden
-    Label #148 "Reduce motion" [40,382 94x19]
-    Surface #149 [419,381 40x20]
-      Surface #150 [0,0 40x20]
-        Surface #151 [4,4 12x12]
-    Label #152 "Preview" [24,455 451x19]
-    Surface #153 [24,480 451x64]
-      Label #154 "The quick brown fox jumps over the lazy dog." [16,23 343x19]
-      Surface #155 [367,16 68x32]
-        Label #156 "Button" [12,7 44x19]
+    Surface #126 [427,159 32x32]
+      Surface #127 [6,6 20x20]
+    Divider #128 [24,209 0x0] hidden
+    Surface #129 [24,213 451x68]
+    Label #130 "Text size" [24,69 0x0] hidden
+    Label #131 "Text size" [40,215 0x0] hidden
+    Label #132 "Text size" [40,238 52x19]
+    Surface #133 [239,231 180x32]
+      Surface #134 [0,14 46x4]
+      Surface #135 [46,6 20x20]
+      Surface #136 [66,14 114x4]
+    Label #137 "14 pt" [427,238 32x19]
+    Divider #138 [24,281 0x0] hidden
+    Surface #139 [24,285 451x68]
+    Label #140 "Sidebar icon size" [24,69 0x0] hidden
+    Label #141 "Sidebar icon size" [40,287 0x0] hidden
+    Label #142 "Sidebar icon size" [40,309 102x19]
+    Surface #143 [360,303 99x32]
+      Label #144 "Medium" [12,7 53x19]
+      Shape #145 [73,9 14x14]
+    Divider #146 [24,353 0x0] hidden
+    Surface #147 [24,357 451x68]
+    Label #148 "Reduce motion" [24,69 0x0] hidden
+    Label #149 "Reduce motion" [40,365 0x0] hidden
+    Label #150 "Reduce motion" [40,382 94x19]
+    Surface #151 [419,381 40x20]
+      Surface #152 [0,0 40x20]
+        Surface #153 [4,4 12x12]
+    Label #154 "Preview" [24,455 451x19]
+    Surface #155 [24,480 451x64]
+      Label #156 "The quick brown fox jumps over the lazy dog." [16,23 343x19]
+      Surface #157 [367,16 68x32]
+        Label #158 "Button" [12,7 44x19]
+  Surface #95 [0,0 0x0] hidden

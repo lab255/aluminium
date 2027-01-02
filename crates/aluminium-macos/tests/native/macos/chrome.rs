@@ -11,8 +11,8 @@ use aluminium_core::prelude::*;
 use aluminium_core::protocol::{AlertPresentation, Mutation};
 use aluminium_core::{
     AlertBehavior, AlertButton, AlertStyle, FocusHandle, Icon, Pane, PointerButton, PointerEvent,
-    PointerMask, PointerPhase, SafeArea, SplitChange, SplitView, Toolbar, ToolbarItem,
-    ToolbarPlacement, WidgetId, WidgetKind, WindowId, WindowStyle,
+    PointerMask, PointerPhase, SafeArea, SplitChange, SplitDividers, SplitView, Toolbar,
+    ToolbarItem, ToolbarPlacement, WidgetId, WidgetKind, WindowId, WindowStyle,
 };
 use aluminium_macos::MacosTestDriver;
 
@@ -190,6 +190,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "chrome::dragging_a_divider_resizes_within_the_limits_and_collapses",
         dragging_a_divider_resizes_within_the_limits_and_collapses,
+    ),
+    (
+        "chrome::a_fixed_divider_stays_and_the_window_still_resizes",
+        a_fixed_divider_stays_and_the_window_still_resizes,
     ),
     (
         "chrome::a_split_view_restores_its_autosaved_positions",
@@ -1493,8 +1497,9 @@ fn search_now(driver: &mut MacosTestDriver) {
 
 /// `FocusToolbarItem` for a field that was left empty in a narrow window,
 /// where the toolbar closes it to a button: it opens with the focus and keeps
-/// it, and takes typing. (macOS 26 takes the focus from it on the way.) The window is key in one round, and in the other a
-/// second window is, and both stay so.
+/// it, and takes typing. (macOS 26 takes the focus from it on the way.) The
+/// window is key in one round, and in the other a second window is, and both
+/// stay so.
 fn focusing_a_search_field_that_closed_to_a_button_opens_it() {
     for placement in [ToolbarPlacement::Primary, ToolbarPlacement::Search] {
         for key in [true, false] {
@@ -1915,6 +1920,64 @@ fn dragging_a_divider_resizes_within_the_limits_and_collapses() {
     assert_eq!(last.collapsed, [true, false]);
 }
 
+/// `SplitDividers::Fixed`, in the split view's own view and in the window's sidebar
+/// layout: the user moves nothing, the window's size is the user's as before, and
+/// the pane goes and comes with it and has the size that the app gives it.
+fn a_fixed_divider_stays_and_the_window_still_resizes() {
+    let window = WindowId(1);
+    for sidebar in [false, true] {
+        let width = signal(220.0);
+        let app = App::new().window(
+            Window::new("Fixed", move || {
+                let split = move || {
+                    let mut pane = Pane::new(Text::new("sidebar").test_id("sidebar"));
+                    if sidebar {
+                        pane = pane.sidebar();
+                    }
+                    SplitView::new()
+                        .pane(pane.size(width.get()).limits(150.0, 400.0).collapsible())
+                        .pane(Pane::new(Text::new("content")).limits(200.0, f32::INFINITY))
+                        .collapse_below(600.0)
+                        .dividers(SplitDividers::Fixed)
+                        .into()
+                };
+                Dyn::new(split).into()
+            })
+            .size(800.0, 500.0),
+        );
+        let mut driver = driver(app);
+        make_key(&mut driver, window);
+        // Where the content begins: after the line, or at the window's edge.
+        let content = |driver: &MacosTestDriver| {
+            let split = only(driver, WidgetKind::SplitView);
+            let pane = driver.split_panes(split).swap_remove(1);
+            pane.convertRect_toView(pane.bounds(), None).origin.x
+        };
+        let split = only(&driver, WidgetKind::SplitView);
+        for to in [300.0, 40.0] {
+            // The driver may refuse it, as AppKit does.
+            let _ = driver.drag_split_divider(split, 0, to);
+            driver.run_for(QUIET);
+            assert_eq!(content(&driver), 221.0, "{sidebar}, dragged to {to}");
+        }
+        for (wide, x) in [
+            (1000.0, 221.0),
+            (640.0, 221.0),
+            (500.0, 0.0),
+            (900.0, 221.0),
+        ] {
+            driver.resize_window(window, wide, 500.0).unwrap();
+            driver.run_for(QUIET);
+            let now = driver.window(window).unwrap().contentView().unwrap();
+            assert_eq!(now.frame().size.width, f64::from(wide), "{sidebar}");
+            assert_eq!(content(&driver), x, "{sidebar}, {wide} wide");
+        }
+        width.set(300.0);
+        flush(&mut driver);
+        assert_eq!(content(&driver), 301.0, "{sidebar}, the app's size");
+    }
+}
+
 fn a_split_view_restores_its_autosaved_positions() {
     MacosTestDriver::forget_split_positions(AUTOSAVE);
     {
@@ -1989,26 +2052,17 @@ fn the_toolbar_tracking_separator_lines_up_with_the_divider() {
         (separator_x - divider_x).abs() <= 1.0,
         "separator centred at {separator_x} ({separator:?}), divider centred at {divider_x}"
     );
-    // It follows a drag.
+    // It follows a drag, as the window next draws.
     driver.drag_split_divider(split, 0, 300.0).unwrap();
-    driver.pump(SETTLE);
-    let separator = driver
-        .toolbar_item_frame(window, "aluminium.tracking-separator")
-        .unwrap();
-    let divider_x = view
-        .convertPoint_toView(
-            NSPoint::new(
-                f64::from(driver.split_divider_x(split, 0).unwrap()) + 0.5,
-                0.0,
-            ),
-            None,
-        )
-        .x;
-    let separator_x = separator.origin.x + separator.size.width / 2.0;
-    assert!(
-        (separator_x - divider_x).abs() <= 1.0,
-        "after the drag: separator centred at {separator_x}, divider centred at {divider_x}"
-    );
+    assert_eq!(driver.split_divider_x(split, 0), Some(300.0));
+    let divider_x = view.convertPoint_toView(NSPoint::new(300.5, 0.0), None).x;
+    wait_for(&mut driver, "the separator to the divider", |driver| {
+        let separator = driver
+            .toolbar_item_frame(window, "aluminium.tracking-separator")
+            .unwrap();
+        let separator_x = separator.origin.x + separator.size.width / 2.0;
+        (separator_x - divider_x).abs() <= 1.0
+    });
 }
 
 thread_local!(static SPLIT_ON: RefCell<Option<Signal<bool>>> = const { RefCell::new(None) });

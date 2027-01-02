@@ -15,8 +15,11 @@ use aluminium_core::protocol::{ActivationTargets, Event, Key, Modifiers, RowRef,
 use aluminium_core::rows::KeyOutcome;
 use aluminium_core::theme::ControlState;
 
+use super::super::fingers::Kept;
 use super::super::modals::Began;
+use super::super::pan::Ways;
 use super::super::util::{signed_x, signed_y, wheel_delta};
+use super::super::window::focus_cues_shown;
 use super::{
     invalidate, invalidate_header, layout, place_hosts, read, step_now, table_of, with, Table,
 };
@@ -184,31 +187,34 @@ pub(super) fn table_message(
         WM_GETDLGCODE => Some(LRESULT((DLGC_WANTARROWS | DLGC_WANTCHARS) as isize)),
         WM_SETFOCUS | WM_KILLFOCUS => {
             let focused = msg == WM_SETFOCUS;
+            // By what was used last, as everywhere (`cues.rs`).
+            let cues = !shared.shell.is_by_pointer() && focus_cues_shown(hwnd);
             let _ = with(shared, id, |t| {
                 t.focused = focused;
                 // Only the user's Tab brings it to the header, also when it comes back.
                 if !focused {
                     t.on_title = None;
                 }
-                // A focus that came by the keyboard shows its ring.
                 if focused {
-                    t.cues = !shared.shell.is_by_pointer();
+                    t.cues = cues;
                 }
                 t.state.dirty = true;
             });
             invalidate_header(shared, id);
             Some(LRESULT(0))
         }
-        // The window shows its focus visuals again: a key that moves the
-        // focus was used, though this one's stays (Tab, on the only stop).
+        // The window shows or hides its focus visuals, and the focus stays
+        // here (Tab, on the only stop; a menu, opened from here).
         WM_UPDATEUISTATE => {
+            const UIS_SET: usize = 1;
             const UIS_CLEAR: usize = 2;
             const UISF_HIDEFOCUS: usize = 0x1;
             let (action, what) = (wparam.0 & 0xFFFF, wparam.0 >> 16);
-            if action == UIS_CLEAR && what & UISF_HIDEFOCUS != 0 {
+            if matches!(action, UIS_SET | UIS_CLEAR) && what & UISF_HIDEFOCUS != 0 {
+                let shown = action == UIS_CLEAR;
                 let _ = with(shared, id, |t| {
-                    if t.focused && !t.cues {
-                        t.cues = true;
+                    if t.focused && t.cues != shown {
+                        t.cues = shown;
                         t.state.dirty = true;
                     }
                 });
@@ -667,7 +673,7 @@ pub(super) fn click_row(shared: &Rc<Win32Content>, id: WidgetId, modifiers: Modi
 }
 
 /// Whether nothing modal is over table `id` (`set_aside.rs`).
-pub(super) fn in_reach(shared: &Win32Content, id: WidgetId) -> bool {
+pub(in super::super) fn in_reach(shared: &Win32Content, id: WidgetId) -> bool {
     let hwnd = read(shared, id, |t| t.hwnd);
     hwnd.is_some_and(|hwnd| super::super::set_aside::in_reach(shared, hwnd))
 }
@@ -677,18 +683,55 @@ fn uia_selection(shared: &Rc<Win32Content>, id: WidgetId) {
 }
 
 /// How a scroll moves.
-pub(super) enum Scroll {
+pub(in super::super) enum Scroll {
     /// To this offset, points.
     To(f64),
     /// By this many points.
     By(f64),
     /// Sideways, to this offset, points.
     Sideways(f64),
+    /// Sideways, by this many points.
+    SidewaysBy(f64),
+}
+
+/// The table whose rows are in window `body`, if it is one, and how a finger at
+/// screen point `(x, y)` scrolls it. A scroll indicator keeps the finger.
+pub(in super::super) fn pulls(
+    shared: &Win32Content,
+    body: HWND,
+    (x, y): (i32, i32),
+) -> Result<Option<(WidgetId, Ways)>, Kept> {
+    let Some(id) = table_of(shared, body) else {
+        return Ok(None);
+    };
+    let dpi = super::table_dpi(shared, id);
+    let mut at = POINT { x, y };
+    // SAFETY: plain coordinate conversion on a live window.
+    let _ = unsafe { ScreenToClient(body, &mut at) };
+    let at = (f64::from(at.x), f64::from(at.y));
+    let found = read(shared, id, |t| {
+        if t.body != body {
+            return Ok(None);
+        }
+        let (down, along) = super::paint::extents(t);
+        let (vt, ht) = super::paint::tracks(t, client_size(body), dpi);
+        let (mut vbar, mut hbar) = (t.vbar, t.hbar);
+        if vbar.press(down, &vt, at) != Press::Missed || hbar.press(along, &ht, at) != Press::Missed
+        {
+            return Err(Kept);
+        }
+        let ways = Ways {
+            down: down.overflows(),
+            along: along.overflows(),
+        };
+        Ok(Some((id, ways)))
+    });
+    found.unwrap_or(Ok(None))
 }
 
 /// Scroll table `id`; when it moved, its hosts follow, the rows it now
 /// needs are asked for, and it repaints.
-pub(super) fn scroll(shared: &Rc<Win32Content>, id: WidgetId, how: Scroll) -> bool {
+pub(in super::super) fn scroll(shared: &Rc<Win32Content>, id: WidgetId, how: Scroll) -> bool {
     let moved = with(shared, id, |t| {
         let moved = match how {
             Scroll::To(to) => t.state.scroll_to_offset(to),
@@ -697,12 +740,16 @@ pub(super) fn scroll(shared: &Rc<Win32Content>, id: WidgetId, how: Scroll) -> bo
                 t.state.scroll_to_offset(to)
             }
             Scroll::Sideways(to) => t.state.scroll_sideways_to(to),
+            Scroll::SidewaysBy(by) => {
+                let to = t.state.sideways() + by;
+                t.state.scroll_sideways_to(to)
+            }
         };
         if moved {
             t.touched();
             t.state.dirty = true;
             // Sideways, the column titles move with the rows.
-            t.header_dirty |= matches!(how, Scroll::Sideways(_));
+            t.header_dirty |= matches!(how, Scroll::Sideways(_) | Scroll::SidewaysBy(_));
         }
         moved
     })

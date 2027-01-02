@@ -257,6 +257,15 @@ pub fn focused_key(kind: WidgetKind, key: Key, modifiers: Modifiers) -> FocusedK
     }
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+/// Whether the page with the focus has `key` before the window does: what one
+/// types and edits with, Space and Return. It does not say whether it used them.
+pub fn page_owns(key: Key, modifiers: Modifiers) -> bool {
+    let edits = focused_key(WidgetKind::TextArea, key, modifiers) == FocusedKey::Consumed;
+    let presses = matches!(key, Key::Enter | Key::Space);
+    edits || (presses && (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT)
+}
+
 // Exercised on macOS only by the reference comparison, which runs off Apple
 // platforms (Apple editing keys differ).
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]

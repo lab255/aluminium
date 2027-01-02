@@ -5556,6 +5556,22 @@ export const schema = {
           "required": false,
           "stream": false,
           "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": "Adjustable",
+          "doc": "How the user moves the dividers: with the pointer, the keys and assistive technology; without the keys, so that Tab passes; or not at all.",
+          "fields": [],
+          "name": "dividers",
+          "names": [
+            "Adjustable",
+            "PointerOnly",
+            "Fixed"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
         }
       ],
       "record": [],
@@ -5637,6 +5653,18 @@ export const schema = {
           "required": false,
           "stream": false,
           "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "What the pane is called: assistive technology hears the divider after it as \"Resize\" and this.",
+          "fields": [],
+          "name": "label",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
         }
       ],
       "record": [],
@@ -6840,6 +6868,22 @@ export const schema = {
           "required": false,
           "stream": false,
           "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": "Adjustable",
+          "doc": "How the user moves the divider after the sidebar: with the pointer, the keys and assistive technology; without the keys, so that Tab passes; or not at all.",
+          "fields": [],
+          "name": "dividers",
+          "names": [
+            "Adjustable",
+            "PointerOnly",
+            "Fixed"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
         },
         {
           "bound": false,

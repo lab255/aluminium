@@ -236,7 +236,8 @@ fn annotated_value(a: &A11yData, role: Option<AccessibilityRole>) -> Option<Stri
     match role? {
         AccessibilityRole::Slider
         | AccessibilityRole::ProgressIndicator
-        | AccessibilityRole::SpinButton => a
+        | AccessibilityRole::SpinButton
+        | AccessibilityRole::Separator => a
             .themed
             .words()
             .map(str::to_owned)

@@ -49,7 +49,7 @@ mod windows;
 pub mod winui;
 
 #[cfg(target_os = "linux")]
-pub use gtk::{launch, launch_for_capture, launch_production, NativeDriver};
+pub use gtk::{launch, launch_for_capture, launch_production, launch_with_metrics, NativeDriver};
 #[cfg(target_os = "ios")]
 pub use ios::{launch, NativeDriver};
 #[cfg(target_os = "macos")]

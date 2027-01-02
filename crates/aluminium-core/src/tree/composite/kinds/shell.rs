@@ -55,7 +55,8 @@ pub(crate) static NAVIGATION_SPLIT: CompositeSpec = CompositeSpec::new(
     |c| {
         let mut split =
             NavigationSplit::new(first_builder(c, "sidebar"), first_builder(c, "content"))
-                .collapse_below(c.number("collapseBelow") as f32);
+                .collapse_below(c.number("collapseBelow") as f32)
+                .dividers(super::views::dividers(c));
         if let Some(name) = c.opt_text("autosave") {
             split = split.autosave(name);
         }
@@ -101,6 +102,13 @@ pub(crate) static NAVIGATION_SPLIT: CompositeSpec = CompositeSpec::new(
         "The window width below which the inspector hides.",
     ),
     PropSpec::opt_text("autosave", "A name to save the divider positions under."),
+    PropSpec::choice(
+        "dividers",
+        super::views::DIVIDERS,
+        "Adjustable",
+        "How the user moves the divider after the sidebar: with the pointer, the keys and assistive \
+         technology; without the keys, so that Tab passes; or not at all.",
+    ),
     PropSpec::new(
         "sidebarWidth",
         PropType::Record(WIDTH_FIELDS),

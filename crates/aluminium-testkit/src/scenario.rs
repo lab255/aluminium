@@ -33,7 +33,7 @@ use aluminium_core::inspect::{
     CellsSnapshot, FrameTime, NativeAction, PresentedFrame, TableRowSnapshot,
     TableSelectionSnapshot, WidgetSnapshot,
 };
-use aluminium_core::protocol::{StatusItemId, ToolbarItemId};
+use aluminium_core::protocol::{StatusItemId, ToolbarItemId, SPLIT_DIVIDER_THICKNESS};
 use aluminium_core::theme::ReturnKey;
 use aluminium_core::{
     AccessibilityAction, App, Appearance, Environment, Key, Modifiers, PointerButton, Rect,
@@ -126,8 +126,14 @@ impl Locator {
                 .filter(|_| *role != aluminium_core::ButtonRole::Normal)
                 .find(|n| n.button_role == *role),
         };
-        hit.map(|n| n.id)
-            .ok_or_else(|| format!("no widget matches {self}"))
+        hit.map(|n| n.id).ok_or_else(|| match self {
+            // The divider that the core makes is a widget; a platform's own, which
+            // has no keys, is none.
+            Locator::TestId(id) if is_divider(id) => {
+                crate::native::hooks::missing_hook_named("split_divider_keys")
+            }
+            _ => format!("no widget matches {self}"),
+        })
     }
 
     /// The widget and the action that perform `action` on what this
@@ -963,6 +969,7 @@ pub struct Scenario {
     /// Whether the windows it captures come to rest.
     motion: Motion,
     newest_window: bool,
+    ends_pressed: bool,
 }
 
 /// Whether a window a scenario captures comes to rest
@@ -990,6 +997,7 @@ impl Scenario {
             capabilities: None,
             motion: Motion::ComesToRest,
             newest_window: false,
+            ends_pressed: false,
         }
     }
 
@@ -1008,6 +1016,28 @@ impl Scenario {
     pub fn capture_newest_window(mut self) -> Self {
         self.newest_window = true;
         self
+    }
+
+    /// Declare that this scenario means to end with a button still down: one
+    /// that captures something while it is pressed. Any other that does
+    /// fails, as the next one on the same display would find the button down.
+    pub fn ends_pressed(mut self) -> Self {
+        self.ends_pressed = true;
+        self
+    }
+
+    /// The step that pressed a button which no later one lets go, and the
+    /// button. The system taking the pointer away lets go of none.
+    fn left_pressed(&self) -> Option<(usize, aluminium_core::PointerButton)> {
+        let mut down = Vec::new();
+        for (index, step) in self.steps.iter().enumerate() {
+            match step {
+                Step::PointerDown { press, .. } => down.push((index, press.button)),
+                Step::PointerUp { press, .. } => down.retain(|(_, b)| *b != press.button),
+                _ => {}
+            }
+        }
+        down.first().copied().filter(|_| !self.ends_pressed)
     }
 
     /// Declare more than the headless capabilities on the reference
@@ -2486,6 +2516,74 @@ fn native_only(locator: &Locator, tree: &Tree, step: &str) -> Result<WidgetId, S
     })
 }
 
+/// Drag divider `divider` of the split view at `locator` to `position`: the
+/// platform's own by its driver, or, where the core made the split view, its
+/// surface `<split>-divider-<n>` with the pointer, as a user does.
+fn drag_divider<T: ScenarioTarget + ?Sized>(
+    target: &mut T,
+    locator: &Locator,
+    divider: usize,
+    position: f32,
+) -> Result<(), String> {
+    let tree = target.tree();
+    let surface = |n: usize| {
+        let Locator::TestId(split) = locator else {
+            return None;
+        };
+        Locator::test_id(format!("{split}-divider-{n}"))
+            .resolve(&tree)
+            .ok()
+    };
+    let Some(id) = surface(divider) else {
+        let id = native_only(locator, &tree, "DragSplitDivider")?;
+        return target.input(&Input::DragSplitDivider {
+            id,
+            divider,
+            position,
+        });
+    };
+    // Where it is now: the panes before it, as wide as their dividers say, and the
+    // lines between them.
+    let mut now = 0.0;
+    for n in 0..=divider {
+        let range = surface(n).and_then(|id| target.reference(id)?.wave6.range.as_ref());
+        let size = range.ok_or_else(|| format!("divider {n} of {locator} has no value"))?;
+        let line = n < divider && size.value > 0.0;
+        now += size.value as f32 + if line { SPLIT_DIVIDER_THICKNESS } else { 0.0 };
+    }
+    let (window, at) = target.window_frame(id)?;
+    let (from, y) = (
+        at.x + (at.width / 2.0).floor(),
+        at.y + (at.height / 2.0).floor(),
+    );
+    let to = from + position - now;
+    let press = PointerPress::new(aluminium_core::PointerButton::Primary);
+    target.input(&Input::PointerDown {
+        window,
+        x: from,
+        y,
+        press,
+    })?;
+    target.input(&Input::PointerMove {
+        window,
+        x: to,
+        y,
+        modifiers: Modifiers::NONE,
+    })?;
+    target.input(&Input::PointerUp {
+        window,
+        x: to,
+        y,
+        press,
+    })
+}
+
+/// Whether `test_id` is a composed split view's divider's: `<split>-divider-<n>`.
+fn is_divider(test_id: &str) -> bool {
+    let end = test_id.rsplit_once("-divider-");
+    end.is_some_and(|(_, n)| n.parse::<usize>().is_ok())
+}
+
 /// `SetDate` or `SetColor` on the picker at `locator`: on the platform's own
 /// control where the backend has one, else as the user does it in the drawn
 /// picker, whose parts have the test ids `<picker>.<part>`. So one scenario
@@ -3146,13 +3244,7 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 target: locator,
                 divider,
                 position,
-            } => native_only(locator, &target.tree(), "DragSplitDivider").and_then(|id| {
-                target.input(&Input::DragSplitDivider {
-                    id,
-                    divider: *divider,
-                    position: *position,
-                })
-            }),
+            } => drag_divider(target, locator, *divider, *position),
             Step::SimulateReopen => target.input(&Input::SimulateReopen),
             Step::SimulateQuitRequest => target.input(&Input::SimulateQuitRequest),
             Step::WebNavigate {
@@ -3554,6 +3646,19 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 FailureKind::of_problems(&problems.iter().map(String::as_str).collect::<Vec<_>>());
             return Err(fail(target, problems.join("\n"), kind));
         }
+    }
+    if let Some((step, button)) = scenario.left_pressed() {
+        return Err(ScenarioError {
+            scenario: scenario.name.clone(),
+            step,
+            description: scenario.steps[step].to_string(),
+            message: format!(
+                "the scenario ends with the {button:?} button still down: let go of it \
+                 (`pointer_up`), or declare that it means to (`Scenario::ends_pressed`)"
+            ),
+            kind: FailureKind::Other,
+            tree: target.tree().render(),
+        });
     }
     Ok(report)
 }

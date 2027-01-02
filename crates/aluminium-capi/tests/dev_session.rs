@@ -4,7 +4,8 @@
 #![cfg(feature = "dev")]
 
 use aluminium_capi::dev::{
-    AppLink, ChangeSet, DevClient, DevOptions, DevResult, DevSession, Outcome, Reason, Rights,
+    AppLink, ChangeSet, DevClient, DevError, DevOptions, DevResult, DevSession, ErrorKind, Outcome,
+    Reason, Rights,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -323,6 +324,41 @@ fn a_file_that_is_no_longer_imported_is_no_longer_watched() {
 
 // ---------------------------------------------------------------------------
 // `strict`.
+
+/// The host gives up on a version that says it started, but whose first frame
+/// never comes: then none has started, and the next try is a first one again.
+#[test]
+fn a_version_that_started_and_was_given_up_on_did_not_start() {
+    let dir = Dir::new();
+    dir.write("app.ts", "import './a.ts';").write("a.ts", "one");
+    let app = App::open(&dir.0.join("app.ts"), json!({}));
+    assert!(app.status()["digest"].is_string());
+    app.session
+        .did_not_start(DevError::new(ErrorKind::Timeout, "it does not answer", 0));
+    let status = app.status();
+    assert!(status["digest"].is_null(), "{status}");
+    assert_eq!(status["failed"]["version"], 0);
+    // What is waited for, and what it was.
+    assert_eq!(app.watched(), ["a.ts", "app.ts"]);
+    assert_eq!(status["failed"]["modules"][0]["path"], "a.ts");
+    assert!(app.session.failure().is_some());
+
+    app.session
+        .bind(AppLink {
+            host: "test".into(),
+            headless: true,
+            entry: dir.0.join("app.ts"),
+            send: Box::new(|_| false),
+            quit: Box::new(|| {}),
+            settled: None,
+        })
+        .expect("another try");
+    let status = app.status();
+    assert!(
+        status["failed"].is_null(),
+        "that was the try before: {status}"
+    );
+}
 
 #[test]
 fn strict_goes_back_and_says_so_only_when_it_did() {

@@ -166,7 +166,7 @@ fn value(
         {
             out.push_str(" value=indeterminate");
         }
-        Some(Role::Slider | Role::SpinButton | Role::ProgressIndicator) => {
+        Some(Role::Slider | Role::SpinButton | Role::ProgressIndicator | Role::Separator) => {
             if let Some(number) = number() {
                 let _ = write!(out, " value={number}");
             }
@@ -291,7 +291,7 @@ fn role(widget: &Widget, peer: &IAutomationPeerOverrides) -> Result<Option<Role>
         T::Group if has_radio_buttons(peer) => Role::RadioGroup,
         T::Group if named("status")? => Role::Status,
         T::Group => Role::Group,
-        T::Separator => Role::Separator,
+        T::Separator | T::Thumb => Role::Separator,
         T::Hyperlink => Role::Link,
         T::DataGrid => Role::Table,
         T::List => Role::List,
