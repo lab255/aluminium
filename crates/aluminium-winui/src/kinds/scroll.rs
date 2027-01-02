@@ -1,9 +1,10 @@
 //! `Scroll`: WinUI's `ScrollViewer` round a `Canvas`, on which the core places
 //! the content.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
-use aluminium_core::protocol::{least_scroll, Prop};
+use aluminium_core::protocol::{least_scroll, Prop, ScrollBars};
 use windows_core::Interface;
 
 use super::{Control, Made, Read, Tell};
@@ -13,6 +14,8 @@ use crate::xaml::Result;
 pub struct Scroll {
     view: ScrollViewer,
     canvas: Canvas,
+    /// As the app asked for them.
+    bars: Cell<ScrollBars>,
 }
 
 pub fn make(tell: Tell) -> Result<Made<Scroll>> {
@@ -31,7 +34,11 @@ pub fn make(tell: Tell) -> Result<Made<Scroll>> {
     view.cast::<IContentControl>()?.SetContent(&canvas)?;
     Ok(Made {
         events: Vec::new(),
-        kind: Rc::new(Scroll { view, canvas }),
+        kind: Rc::new(Scroll {
+            view,
+            canvas,
+            bars: Cell::default(),
+        }),
     })
 }
 
@@ -44,13 +51,19 @@ impl Control for Scroll {
         match prop {
             // Only bars over the content: `Classic` is `Auto` then, as the
             // capabilities say.
-            Prop::ScrollBars(_) => Ok(None),
+            Prop::ScrollBars(bars) => {
+                self.bars.set(bars.known());
+                Ok(None)
+            }
             other => Ok(Some(other)),
         }
     }
 
     fn read(&self) -> Result<Read> {
-        Ok(Read::default())
+        Ok(Read {
+            scroll_bars: Some(self.bars.get()),
+            ..Read::default()
+        })
     }
 
     fn children(&self) -> Result<Option<UIElementCollection>> {

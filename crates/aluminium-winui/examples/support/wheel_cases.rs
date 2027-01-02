@@ -282,7 +282,7 @@ pub fn wheel() {
     *GRID.lock().unwrap() = Some(grid.sender());
     let ui = move || view(&log, &grid);
     let window = Window::new("Content", ui).size(880.0, 560.0);
-    let backend = WinUiBackend::new().with_tables();
+    let backend = WinUiBackend::new();
     let done = run(App::new().menu_bar(menus).window(window), backend, cases);
     check("the app ends well", done.is_ok(), done);
 }

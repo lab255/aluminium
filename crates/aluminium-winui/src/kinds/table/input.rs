@@ -11,15 +11,17 @@
 //! a row that it takes away is not clicked.
 
 use aluminium_core::protocol::{
-    ActivationTargets, Event, Key, Modifiers, PointerButton, PointerEvent, PointerPhase, RowRef,
-    WidgetId,
+    AccessibilityAction, ActivationTargets, Event, Key, Modifiers, PointerButton, PointerEvent,
+    PointerPhase, RowRef, WidgetId,
 };
 use aluminium_core::rows::KeyOutcome;
+use aluminium_windows::table_reading::{self, RowKey};
 use windows_core::Interface;
 
 use super::plan;
 use super::windows_only::Table;
 use crate::bindings::{FocusState, IUIElement};
+use crate::kinds::Control;
 use crate::xaml::Result;
 
 /// A press on the row that the state has as the clicked one.
@@ -223,6 +225,18 @@ impl Table {
     /// The turn of `event`, one of the table's: as the core gets it. `may`: nothing
     /// came between, and the user can still do something with the table.
     pub(crate) fn told(&self, event: Event, may: bool) -> Option<Event> {
+        if let Event::RowPressed { id, row, .. } = event {
+            if !may || !self.offers(AccessibilityAction::Press) {
+                return None;
+            }
+            // Where it is now, if it is there and enabled.
+            let key = RowKey {
+                index: row.index,
+                id: row.id,
+            };
+            let (revision, row) = table_reading::pressable(&self.state.borrow(), key)?;
+            return Some(Event::RowPressed { id, revision, row });
+        }
         let Some(number) = undecided(&event) else {
             return may.then_some(event);
         };

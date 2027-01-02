@@ -556,7 +556,8 @@ impl CellGrid {
             document.moved();
         }
         let (text, moved) = (self.is_new.take(), self.is_elsewhere.take());
-        panel::tell_text(&self.panel.cast()?, text, moved)
+        panel::tell_text(&self.panel.cast()?, text, moved);
+        Ok(())
     }
 
     fn draw(&self, shell: &Shell, cells: &Cells, colors: &Colors, top: f64) -> Result<()> {

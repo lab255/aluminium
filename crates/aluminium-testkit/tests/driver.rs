@@ -421,10 +421,10 @@ fn a_pointer_click_lands_on_the_native_frame() {
     assert_eq!(
         target.driver.presses,
         [(
-            shadow.x + shadow.width / 2.0,
-            shadow.y + 100.0 + shadow.height / 2.0
+            (shadow.x + shadow.width / 2.0).round(),
+            (shadow.y + 100.0 + shadow.height / 2.0).round()
         )],
-        "the press is at the native frame's centre"
+        "the press is at the native frame's centre, at a whole point"
     );
 }
 

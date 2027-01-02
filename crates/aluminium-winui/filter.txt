@@ -122,7 +122,7 @@ Windows.Storage.Streams.IBuffer::{Length}
 Microsoft.UI.Xaml.IUIElementOverrides
 Microsoft.UI.Xaml.IFrameworkElementOverrides
 Microsoft.UI.Xaml.Input.ProcessKeyboardAcceleratorEventArgs::{}
-Microsoft.UI.Xaml.BringIntoViewRequestedEventArgs::{}
+Microsoft.UI.Xaml.BringIntoViewRequestedEventArgs::{Handled}
 Microsoft.UI.Composition.AnimationPropertyInfo::{}
 Microsoft.UI.Xaml.Automation.Peers.IAutomationPeerOverrides
 Microsoft.UI.Xaml.Automation.Peers.AutomationPeer::{CreateInstance}
@@ -391,8 +391,19 @@ Microsoft.UI.Xaml.Input.FocusManager::{FindFirstFocusableElement,FindLastFocusab
 
 // The controls in the cells of a table: where Tab goes, the wheel over one, and a
 // slider that is held.
-Microsoft.UI.Xaml.UIElement::{GettingFocus}
+Microsoft.UI.Xaml.UIElement::{GettingFocus,BringIntoViewRequested}
 Microsoft.UI.Xaml.Input.GettingFocusEventArgs::{Direction,NewFocusedElement,OldFocusedElement,FocusState,TrySetNewFocusedElement}
 Microsoft.UI.Input.PointerPointProperties::{IsHorizontalMouseWheel}
 Microsoft.UI.Input.InputPointerSource::{PointerReleased,PointerCaptureLost}
 Microsoft.UI.Input.PointerEventArgs::{CurrentPoint}
+// The rows of a table, which have no element of XAML's.
+Microsoft.UI.Xaml.Automation.Peers.AutomationPeer::{GetPeerFromPoint,GetBoundingRectangle,GetPositionInSet,PeerFromProvider}
+Microsoft.UI.Xaml.Automation.Provider.IGridProvider
+Microsoft.UI.Xaml.Automation.Provider.IGridItemProvider
+Microsoft.UI.Xaml.Automation.Provider.ITableProvider
+Microsoft.UI.Xaml.Automation.Provider.ITableItemProvider
+Microsoft.UI.Xaml.Automation.Provider.IItemContainerProvider
+Microsoft.UI.Xaml.Automation.Provider.IVirtualizedItemProvider
+Microsoft.UI.Xaml.Automation.Provider.IScrollItemProvider
+Microsoft.UI.Xaml.Automation.RowOrColumnMajor
+Microsoft.UI.Xaml.Automation.AutomationElementIdentifiers::{NameProperty,AutomationIdProperty}

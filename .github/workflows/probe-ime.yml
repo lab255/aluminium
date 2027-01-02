@@ -1,0 +1,29 @@
+name: row 0 bindings
+on:
+  push:
+    branches: ["probe/w-bindings"]
+permissions:
+  contents: read
+jobs:
+  bindings:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: probe-winui-bindings
+          cache-on-failure: true
+      - name: Generate
+        shell: bash
+        run: |
+          mkdir -p out; cargo build --locked -p aluminium-winui-sdk; T=target/debug/winui-sdk.exe
+          $T bindings > out/bindings.log 2>&1 || { cat out/bindings.log; $T check 2>&1 | grep -E '^wrong|wrong$|not found|panicked' -A1 | tee out/check.log; }
+          cp crates/aluminium-winui/src/bindings.rs out/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bindings
+          path: out
+          retention-days: 3

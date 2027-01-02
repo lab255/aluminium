@@ -86,8 +86,8 @@ mod windows_only {
     use std::rc::Rc;
 
     use aluminium_core::protocol::{
-        AccessibilityAction, ButtonStyle, Event, Key, Modifiers, Prop, TextEdit, TextTabPress,
-        Truncation, WidgetId, WidgetKind,
+        AccessibilityAction, ButtonStyle, Event, Key, Modifiers, Prop, ScrollBars, TextEdit,
+        TextTabPress, Truncation, WidgetId, WidgetKind,
     };
     use aluminium_windows::line::{Edit, FocusedKey};
     use windows::Win32::Foundation::HWND;
@@ -124,6 +124,7 @@ mod windows_only {
         let_go: LetGo,
         covered: InFront,
         came: InFront,
+        to_show: Rc<dyn Fn()>,
         drawn: Rc<dyn Drawn>,
         selected: Rc<Cell<Option<bool>>>,
     }
@@ -198,6 +199,7 @@ mod windows_only {
                 let_go: Rc::new(|_| ()),
                 covered: Rc::new(|_| false),
                 came: Rc::new(|_| false),
+                to_show: Rc::new(|| ()),
                 drawn: Rc::new(Alone),
                 selected: Rc::default(),
             }
@@ -327,6 +329,16 @@ mod windows_only {
         pub fn when_let_go(mut self, let_go: impl Fn(&PointerRoutedEventArgs) + 'static) -> Self {
             self.let_go = Rc::new(let_go);
             self
+        }
+
+        /// `to_show`: scroll the widget into view, as the app's wish does.
+        pub fn when_to_show(mut self, to_show: impl Fn() + 'static) -> Self {
+            self.to_show = Rc::new(to_show);
+            self
+        }
+
+        pub(super) fn show(&self) {
+            (self.to_show)()
         }
 
         /// `covered`: the pointer, which XAML says has left, is still over the
@@ -604,6 +616,8 @@ mod windows_only {
         pub style: Option<ButtonStyle>,
         /// How much there is of a surface or a shape, from 0 to 1.
         pub opacity: Option<f32>,
+        /// The bars that the app asked for.
+        pub scroll_bars: Option<ScrollBars>,
     }
 }
 

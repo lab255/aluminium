@@ -24,7 +24,7 @@ use super::*;
 static TO_DO: AtomicUsize = AtomicUsize::new(0);
 
 /// The rows, which the app takes away or puts in as it is told.
-fn rows(count: u32) -> Signal<Vec<u32>> {
+pub(super) fn rows(count: u32) -> Signal<Vec<u32>> {
     let rows = signal((0..count).collect::<Vec<_>>());
     interval(5, move || {
         let what = TO_DO.swap(0, Ordering::SeqCst);
@@ -42,7 +42,7 @@ fn rows(count: u32) -> Signal<Vec<u32>> {
 }
 
 /// Columns of a width each, so that a place can be told from another.
-fn column<V: Into<View>>(
+pub(super) fn column<V: Into<View>>(
     id: &'static str,
     wide: f32,
     build: impl Fn(u32) -> V + Clone + 'static,
@@ -59,7 +59,7 @@ fn named() -> TableColumn<u32> {
     name.width(TableColumnWidth::Fixed(100.0.into()))
 }
 
-fn act(n: u32) -> View {
+pub(super) fn act(n: u32) -> View {
     Button::new(format!("Do {n}"))
         .control_style(ControlStyle::Native)
         .on_click(move || say(format!("clicked {n}")))
@@ -67,7 +67,7 @@ fn act(n: u32) -> View {
         .into()
 }
 
-fn note(n: u32) -> View {
+pub(super) fn note(n: u32) -> View {
     let text = signal(String::new());
     effect(move || {
         let now = text.get();
@@ -84,7 +84,7 @@ fn note(n: u32) -> View {
         .into()
 }
 
-fn said_of(chosen: Signal<Vec<u32>>) {
+pub(super) fn said_of(chosen: Signal<Vec<u32>>) {
     effect(move || {
         let now = chosen.get();
         if !now.is_empty() {
@@ -133,7 +133,7 @@ fn app(ui: fn() -> View) -> App {
 }
 
 fn with_winui(ui: fn() -> View, drive: fn(&Driver)) {
-    let done = run(app(ui), WinUiBackend::new().with_tables(), drive);
+    let done = run(app(ui), WinUiBackend::new(), drive);
     check("the app ends well", done.is_ok(), done);
 }
 
@@ -443,10 +443,19 @@ pub fn kept_plain() {
     check("the app ends well", done.is_ok(), done);
 }
 
+/// The rows whose sliders went, which only the app can say: assistive technology has
+/// none that is out of view.
+static GONE: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+fn has_gone(row: u32) -> bool {
+    GONE.lock().unwrap().contains(&row)
+}
+
 /// Sliders and lists to pick from.
 fn levels() -> View {
     let level = |n: u32| {
         let at = signal(0.0);
+        on_cleanup(move || GONE.lock().unwrap().push(n));
         Slider::new(0.0, 100.0)
             .control_style(ControlStyle::Native)
             .value(move || at.get())
@@ -497,8 +506,8 @@ pub fn slider() {
             d.wheels(d.beside_any(), 20);
         }
         check("far away", d.text_rect("Row 1").is_none(), ());
-        check("its row is held", d.cell_rect("level 1").is_some(), ());
-        check("another is not", d.cell_rect("level 3").is_none(), ());
+        check("another row is gone", wait(|| has_gone(3)), ());
+        check("its own is held", !has_gone(1), ());
         let at = d.mark();
         desk::move_to(POINT {
             x: from.x + 60,
@@ -513,7 +522,7 @@ pub fn slider() {
         }
         // It would hold its row by the focus too.
         d.focus("top");
-        check("let go", wait(|| d.cell_rect("level 1").is_none()), ());
+        check("let go", wait(|| has_gone(1)), ());
         for _ in 0..6 {
             d.wheels(d.beside_any(), -20);
         }
@@ -611,7 +620,7 @@ pub fn looks() {
         *NAME.lock().unwrap() = name;
         let window = Window::new("Content", gallery).size(760.0, 480.0);
         let app = App::new().window(window.appearance(look)).theme(theme);
-        let backend = WinUiBackend::new().with_tables().keep_runtime();
+        let backend = WinUiBackend::new().keep_runtime();
         let done = run(app, backend, |d| {
             d.focus("top");
             // The header, the rows, and what is in the chosen one.
