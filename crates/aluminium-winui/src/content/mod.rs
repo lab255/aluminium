@@ -381,10 +381,9 @@ impl WinUiContent {
     }
 
     /// The focus on, or `back`, from the control of `window` that has it.
-    fn step(&self, window: WindowId, back: bool) {
-        if let Some(window) = self.window(window) {
-            self.report(window.step(back));
-        }
+    /// Whether the key was of use.
+    fn step(&self, window: WindowId, back: bool) -> bool {
+        self.window(window).is_some_and(|window| window.step(back))
     }
 
     fn is_label(&self, id: WidgetId) -> bool {
@@ -775,8 +774,9 @@ impl Content for WinUiContent {
                     }
                     Some(TextTabPress::Nothing) => return Offered::Used,
                     Some(TextTabPress::LeavesFirst { forward }) => {
-                        self.step(window, !forward);
-                        return Offered::Used;
+                        if self.step(window, !forward) {
+                            return Offered::Used;
+                        }
                     }
                     // In `walk`, if nothing takes it.
                     Some(TextTabPress::Leaves { .. }) | None => {}
@@ -821,7 +821,7 @@ impl Content for WinUiContent {
         if key == Key::Tab && (back || modifiers.is_empty()) {
             // What the app gave the focus to meanwhile keeps it.
             if self.focused(window.id) == Ok(Some(id)) {
-                self.report(window.step(back));
+                window.step(back);
             }
             return;
         }
@@ -858,8 +858,9 @@ impl Content for WinUiContent {
         }
         if tab {
             if let Some(TextTabPress::Leaves { forward }) = self.text_tab(id) {
-                self.step(id, !forward);
-                return true;
+                if self.step(id, !forward) {
+                    return true;
+                }
             }
         }
         let of_page = matches!(self.focus_in(id), Inside::Widget(id)
