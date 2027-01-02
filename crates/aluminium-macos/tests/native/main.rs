@@ -54,6 +54,8 @@ mod macos {
     mod popover;
     mod primitives;
     mod props;
+    #[path = "../../../../aluminium-core/tests/common/ring_pages.rs"]
+    mod ring_pages;
     // (A menu is over when what opened it returns: `rings.rs` has its own.)
     #[allow(dead_code)]
     #[path = "../../../../aluminium-core/tests/common/ring_rule.rs"]

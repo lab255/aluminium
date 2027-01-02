@@ -125,9 +125,20 @@ fn the_ring_is_on_the_next_page_that_a_key_brings() {
     let _serial = serial();
     for name in ["Button", "Surface"] {
         for key in [Key::Enter, Key::Space] {
-            if let Some(mut driver) = rows(ring_pages::app()) {
+            if let Some(mut driver) = rows(ring_pages::app(FocusRingVisibility::Platform)) {
                 ring_pages::check_next_page(&mut driver, name, key);
             }
+        }
+    }
+}
+
+/// A key that closes a dialog, whose app moves the focus then.
+#[test]
+fn a_key_that_closes_a_dialog_brings_no_ring_to_where_the_app_goes() {
+    let _serial = serial();
+    for key in [Key::Escape, Key::Enter, Key::Space] {
+        if let Some(mut driver) = rows(ring_pages::closing_app(FocusRingVisibility::Platform)) {
+            ring_pages::check_close(&mut driver, key);
         }
     }
 }
