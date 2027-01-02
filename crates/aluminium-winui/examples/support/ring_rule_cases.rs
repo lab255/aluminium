@@ -3,11 +3,12 @@
 //! (`aluminium-core/tests/common/ring_rule.rs`), `ring-said` is
 //! `Prop::FocusRing`.
 
-use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::protocol::{Appearance, Rect, WidgetId};
 use aluminium_winui::WinUiTestDriver;
+use windows::core::w;
 
 use super::driver_cases::settle;
+use super::menu_cases::shown;
 use super::ring_rule::{app, check_arrows, check_said, saying_app, Over, Rings, MAIN};
 use super::*;
 
