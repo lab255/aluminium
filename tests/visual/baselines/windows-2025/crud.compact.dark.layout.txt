@@ -2,7 +2,7 @@ platform accent #0078D4
 window 1 "Contacts" 360x440
   Scroll #1 [0,0 360x440]
     Surface #27 [24,24 312x32]
-      TextInput #28 "" [8,1 296x29]
+      TextInput #28 "" [8,0 296x32]
     Surface #29 [24,64 312x204]
       Scroll #30 [0,0 312x204]
         Surface #31 [2,2 308x40]
