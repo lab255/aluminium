@@ -2036,12 +2036,12 @@ click_count })` reports them:
   be outside it (negative, or beyond its size) during a capture.
 * `button` is the button that went down or up, and the capturing button
   for `Move` and `Cancel` during a capture; `None` for a hover `Move`.
-* `modifiers` are the flags held at the time.
+* `modifiers` are the flags held at the time. `Cancel` has none, whatever
+  is held.
 * `click_count` is the platform's multi-click count for `Down` and `Up`
   (1 for a single click, 2 for a double click; AppKit `clickCount`, GTK
   `n_press`, Win32 `WM_*DBLCLK` and the double-click time). The `Up` reports
-  the same count as its `Down`. `Move` and `Cancel` report 0 or the
-  press's count; the core does not read it.
+  the same count as its `Down`, `Move` and `Cancel` report 0.
 
 **Hit testing.** A press goes to the topmost visible widget under the
 pointer that takes pointer input, and to that one alone: a surface around it
