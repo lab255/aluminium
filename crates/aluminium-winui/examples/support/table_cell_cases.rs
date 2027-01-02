@@ -11,6 +11,9 @@ use aluminium_core::components::content::{
 };
 use aluminium_core::theme::Theme;
 use aluminium_windows::WindowsBackend;
+use windows::Win32::UI::Accessibility::{
+    IUIAutomationTextPattern, TextPatternRangeEndpoint_Start, TextUnit_Character, UIA_TextPatternId,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_HOME, VK_UP};
 use windows::Win32::UI::Input::Pointer::*;
 
@@ -385,6 +388,137 @@ pub fn tab() {
             d.goes(VK_TAB, false, "last");
         },
     );
+}
+
+/// Which field the app gives the focus to: its number, and one.
+static TO_SHOW: AtomicUsize = AtomicUsize::new(0);
+
+/// The height and the width of the view, and the height of a row.
+const SHOWN: (f64, f64, f64) = (100.0, 170.0, 40.0);
+
+/// Three fields in a row, the last of them wider than the view.
+const FIELDS: [(&str, f32); 3] = [("near", 110.0), ("far", 110.0), ("wide", 300.0)];
+
+/// A field in a cell that gets the focus, from the app or by Tab, is shown: up and
+/// down, and sideways. Of one that is wider than the view, where one types.
+pub fn shows() {
+    fn view() -> View {
+        let handles = [(); 12].map(|()| FocusHandle::new());
+        let asked = handles.clone();
+        interval(30, move || match TO_SHOW.swap(0, Ordering::SeqCst) {
+            0 => {}
+            what => asked[what - 1].focus(),
+        })
+        .detach();
+        let named = TableColumn::new("name", "", |_: &u32| Cell::text(""));
+        let mut table = Table::new(|| (0..4).collect(), |n: &u32| *n)
+            .label("Rows")
+            .header(false)
+            .build_rows(BuildRows::Visible)
+            .row_height(RowHeight::Fixed((SHOWN.2 as f32).into()))
+            .column(named.width(TableColumnWidth::Fixed(20.0.into())));
+        for (at, (name, wide)) in FIELDS.into_iter().enumerate() {
+            let handles = handles.clone();
+            table = table.column(column(name, wide + 20.0, move |n| {
+                TextInput::new()
+                    .control_style(ControlStyle::Native)
+                    .width(wide)
+                    .height(32.0)
+                    .focus_handle(&handles[n as usize * 3 + at])
+                    .test_id(format!("{name} {n}"))
+            }));
+        }
+        let (high, wide) = (SHOWN.0 as f32, SHOWN.1 as f32);
+        around(Column::new().width(wide).height(high).child(table))
+    }
+    with_winui(view, |d| {
+        let at = |row: usize, field: usize| row * 3 + field + 1;
+        let focus = |what: usize, id: &str| {
+            TO_SHOW.store(what, Ordering::SeqCst);
+            d.until(&format!("the app gives {id:?} the focus"), || {
+                d.focused() == id
+            });
+            d.is_still(id);
+        };
+        // The first row is cut at the top then, and the third was at the bottom.
+        focus(at(2, 0), "near 2");
+        d.is_all_shown("at the bottom", "near 2");
+        focus(at(0, 0), "near 0");
+        d.is_all_shown("at the top", "near 0");
+        focus(at(0, 1), "far 0");
+        d.is_all_shown("at the right", "far 0");
+        // What is in view of it, as UI Automation has places.
+        let (left, right) = d.across("near 0");
+        let cut = right - left < 100.0;
+        check("another is cut at the left", cut, (left, right));
+        focus(at(0, 0), "near 0");
+        d.is_all_shown("at the left", "near 0");
+        d.goes(VK_TAB, false, "far 0");
+        d.is_still("far 0");
+        d.is_all_shown("Tab, at the right", "far 0");
+        d.goes(VK_TAB, true, "near 0");
+        d.is_still("near 0");
+        d.is_all_shown("Tab, at the left", "near 0");
+        // At the far end of what is typed, which is half as wide again as the view.
+        focus(at(0, 2), "wide 0");
+        desk::type_text("m");
+        d.is_still("wide 0");
+        let caret = d.caret_across("wide 0");
+        let near = caret.is_some_and(|x| (0.0..40.0).contains(&x));
+        check("it fills the view from its near edge", near, caret);
+        desk::type_text(&"m".repeat(29));
+        d.is_still("wide 0");
+        let caret = d.caret_across("wide 0");
+        let seen = caret.is_some_and(|x| (0.0..=SHOWN.1).contains(&x));
+        check("the caret is in view", seen, caret);
+    });
+}
+
+impl Driver {
+    /// From where to where `id` is in the view of the rows, from its left edge.
+    fn across(&self, id: &str) -> (f64, f64) {
+        let (field, view) = (self.rect(id), self.table_place());
+        let points = |x: i32| f64::from(x - view.left) / self.scale();
+        (points(field.left), points(field.right))
+    }
+
+    fn is_all_shown(&self, what: &str, id: &str) {
+        let (field, view) = (self.rect(id), self.table_place());
+        let (left, right) = self.across(id);
+        let points = |y: i32| f64::from(y - view.top) / self.scale();
+        let (top, bottom) = (points(field.top), points(field.bottom));
+        let (high, wide, _) = SHOWN;
+        let whole = (right - left, bottom - top);
+        let good = left > -1.1
+            && right < wide + 1.1
+            && top > -1.1
+            && bottom < high + 1.1
+            && (whole.0 - 110.0).abs() < 1.6
+            && (whole.1 - 32.0).abs() < 1.6;
+        check(what, good, ((left, right), (top, bottom)));
+    }
+
+    /// Where the text of field `id` ends, which is where the caret is, in the view.
+    fn caret_across(&self, id: &str) -> Option<f64> {
+        // SAFETY: a UI Automation client.
+        let end = unsafe {
+            let text = self.element(id).GetCurrentPattern(UIA_TextPatternId).ok()?;
+            let text: IUIAutomationTextPattern = text.cast().ok()?;
+            let all = text.GetSelection().ok()?.GetElement(0).ok()?;
+            all.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -1)
+                .ok()?;
+            let places = all.GetBoundingRectangles().ok()?;
+            let (mut data, mut count) = (std::ptr::null_mut(), 0);
+            let automation = &self.automation;
+            count += automation
+                .SafeArrayToRectNativeArray(places, &mut data)
+                .ok()?;
+            let last = (count > 0).then(|| (*data).right);
+            windows::Win32::System::Com::CoTaskMemFree(Some(data.cast()));
+            last?
+        };
+        Some(f64::from(end - self.table_place().left) / self.scale())
+    }
 }
 
 /// What is typed, and the focus, as the rows scroll, move and go.

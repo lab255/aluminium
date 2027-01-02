@@ -342,8 +342,13 @@ pub enum Rest {
 /// Where the focus comes into the content ([`Content::enter`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Enter {
+    /// By Tab, to the first stop.
     First,
+    /// By Shift+Tab, to the last one.
     Last,
+    /// By another key, to the first one: a table takes the keys to its rows then, and
+    /// not to its header.
+    Jump,
 }
 
 /// A web page whose keyboard a menu has.

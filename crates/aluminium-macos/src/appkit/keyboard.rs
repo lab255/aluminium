@@ -1072,6 +1072,18 @@ pub(super) fn is_web_resend(event: &NSEvent) -> bool {
     WEB_KEYS.with(|keys| keys.borrow().iter().any(|k| std::ptr::eq(&*k.event, event)))
 }
 
+/// Whether `event` turns the user away from what the app focused, whatever
+/// it does: Escape, Tab, or a press of a mouse button.
+pub(super) fn turns_away(event: &NSEvent) -> bool {
+    match event.r#type() {
+        NSEventType::LeftMouseDown | NSEventType::RightMouseDown | NSEventType::OtherMouseDown => {
+            true
+        }
+        NSEventType::KeyDown => matches!(event.keyCode(), 48 | 53),
+        _ => false,
+    }
+}
+
 /// Whether AppKit would deliver this key-down to `performKeyEquivalent:`
 /// first: one with Command held.
 pub(super) fn is_command_key(event: &NSEvent) -> bool {

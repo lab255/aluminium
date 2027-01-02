@@ -23,7 +23,7 @@ use objc2_app_kit::{
 use objc2_foundation::{ns_string, NSDate, NSDefaultRunLoopMode, NSPoint, NSRunLoop};
 
 use super::behind::inside;
-use super::common::{driver, make_key, only, SETTLE};
+use super::common::{driver, hold_button, make_key, only, SETTLE};
 use super::focus::{key_down, press, PLAIN};
 
 pub const TESTS: &[(&str, fn())] = &[
@@ -207,8 +207,10 @@ fn drag(driver: &mut MacosTestDriver, view: &NSView, from: NSPoint, to: &[NSPoin
 }
 
 /// As [`drag`], but the pointer rests after the first of `to`, and the dialog
-/// that came goes meanwhile.
+/// that came goes meanwhile. The button counts as held all the while, which
+/// macOS 15's slider asks: else its drag would be over with no dialog too.
 fn drag_with_a_rest(driver: &mut MacosTestDriver, view: &NSView, from: NSPoint, to: &[NSPoint]) {
+    let _held = hold_button();
     let number = view.window().expect("its window").windowNumber();
     let at = |point| view.convertPoint_toView(point, None);
     let handle = driver.core().handle();
@@ -928,9 +930,10 @@ fn a_drag_is_over_when_the_dialog_goes_too() {
         assert!(QUIET.get(), "no dialog came");
         assert!(has > 0.0 && has < 45.0, "{has}, loses: {loses}");
         assert!((slider.doubleValue() - has).abs() < 0.01, "it shows {has}");
-        // The next drag is one.
-        drag(&mut driver, &view, NSPoint::new(w * 0.4, y), &to);
-        assert!(value.get_untracked() > 60.0);
+        // The next one is not: the same drag with no dialog goes to its end.
+        drag_with_a_rest(&mut driver, &view, NSPoint::new(w * 0.4, y), &to);
+        let has = value.get_untracked();
+        assert!(has > 60.0, "{has}, loses: {loses}");
     }
 
     let sizes: Heard<f32> = Rc::default();
