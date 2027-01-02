@@ -3149,7 +3149,7 @@ fn split_view_fixed() -> Scenario {
     .expect_shown("the sidebar")
 }
 
-/// What touches a split view's divider loses no more than three points to it.
+/// What touches a split view's divider loses no more than three points to it, and on Windows two.
 fn split_view_beside() -> Scenario {
     let primary = PointerPress::new(PointerButton::Primary);
     Scenario::new("split-view-beside", || {

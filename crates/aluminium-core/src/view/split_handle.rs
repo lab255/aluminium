@@ -14,10 +14,11 @@ use crate::style::{Align, Dim};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// How wide the surface is, as GTK's handle: three points on each side of the
-/// line.
+/// How wide the surface is, as GTK's handle, and how much of it is before the line:
+/// a system's drawn scroll indicator stands two points from the edge of its view, and
+/// stays whole and the user's to drag. The rest is after the line.
 const WIDTH: f32 = 7.0;
-const BESIDE: f32 = (WIDTH - SPLIT_DIVIDER_THICKNESS) / 2.0;
+const BEFORE_LINE: f32 = 2.0;
 
 /// How wide it is where a pane is collapsed: the least that has room for a whole
 /// focus ring, which lies inside it, two points on each side and one between them.
@@ -26,7 +27,7 @@ const BESIDE: f32 = (WIDTH - SPLIT_DIVIDER_THICKNESS) / 2.0;
 /// line in its middle, which some systems paint over a ring, and the next one begins
 /// `AFTER_LINE` after the line.
 const AT_EDGE: f32 = 5.0;
-const AFTER_LINE: f32 = (AT_EDGE - SPLIT_DIVIDER_THICKNESS) / 2.0;
+const AFTER_LINE: f32 = AT_EDGE - BEFORE_LINE - SPLIT_DIVIDER_THICKNESS;
 
 /// How far an arrow key moves a divider, and with Shift.
 const STEP: f32 = 10.0;
@@ -74,7 +75,7 @@ impl Composed {
 
     /// The divider after pane `pane`: the line with its surface over it, which
     /// go between the panes, and the surface for the collapsed pane, which goes
-    /// after the next one. `line` is whether the line is hidden.
+    /// after all of them. `line` is whether the line is hidden.
     pub(super) fn divider(
         &self,
         pane: usize,
@@ -96,17 +97,12 @@ impl Composed {
         };
         let mut between = handle.surface(0, &name);
         let el: &mut Element = between.el_mut();
-        el.style.absolute = Some([Some(-BESIDE), Some(0.0), None, Some(0.0)]);
+        el.style.absolute = Some([Some(-BEFORE_LINE), Some(0.0), None, Some(0.0)]);
         let state = self.state;
         el.interaction.restyle = Some(Rc::new(move |style| {
             // It makes room for the divider of the collapsed pane there.
             let meets = state.with(|state| state.get(pane + 1).is_some_and(|next| next.collapsed));
-            let (left, width) = match meets {
-                true => (-AFTER_LINE, AT_EDGE),
-                false => (-BESIDE, WIDTH),
-            };
-            style.absolute = Some([Some(left), Some(0.0), None, Some(0.0)]);
-            style.width = Dim::Px(width);
+            style.width = Dim::Px(if meets { AT_EDGE } else { WIDTH });
         }));
         let mut row = Row::new().child(Divider::new().hidden(line)).child(between);
         row.el_mut().style.align_self = Some(Align::Stretch);

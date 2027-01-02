@@ -1719,8 +1719,10 @@ survives. `on_change` reports drags and collapses.
 (the default), `PointerOnly` (Tab passes them) or `Fixed` (a line).
 
 On Windows, with either content, the core makes the divider: the line, and seven
-points over it that take the pointer. Three of them are on each side, so a scroll
-bar that touches the line has three points less. Tab reaches the divider. Left and
+points over it that take the pointer. Two of them are before the line, so a scroll
+indicator, which stands two points from the edge, is whole, and a scroll bar that
+touches the line has two points less. After the line, what the next pane draws or has
+for the pointer comes first. Tab reaches the divider. Left and
 Right move it by 10 points, with Shift by 1, Home and End as far as it goes, and
 Return or Space collapses a collapsible pane and shows it again. Escape takes a drag
 back. A screen reader reads the pane's width and can set it. The divider of a

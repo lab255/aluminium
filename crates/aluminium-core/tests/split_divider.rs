@@ -114,13 +114,13 @@ fn the_pointer_drags_the_divider_within_the_limits() {
     let mut ui = adjustable(&told);
     let id = divider(&ui).unwrap();
     let frame = ui.absolute_frame(id);
-    assert_eq!((frame.x, frame.width, frame.height), (217.0, 7.0, 500.0));
+    assert_eq!((frame.x, frame.width, frame.height), (218.0, 7.0, 500.0));
     assert_eq!(ui.widgets[&id].cursor, CursorKind::ResizeHorizontal);
     // Taken anywhere in its seven points, it goes as far as the pointer does.
     drag(&mut ui, 218.0, 298.0);
     assert_eq!(shown(&ui), (301.0, false));
     assert_eq!(told.take(), [(300.0, false)]);
-    assert_eq!(ui.absolute_frame(id).x, 297.0, "it went along");
+    assert_eq!(ui.absolute_frame(id).x, 298.0, "it went along");
     drag(&mut ui, 300.0, 700.0);
     assert_eq!(shown(&ui).0, 401.0, "the sidebar's greatest size");
     drag(&mut ui, 400.0, 90.0);
@@ -336,7 +336,7 @@ fn the_size_read_is_the_one_shown() {
     let mut ui = HeadlessUi::with_capabilities(App::new().window(window), caps);
     ui.resize(WINDOW, 501.0, 500.0);
     let id = divider(&ui).unwrap();
-    let at = ui.absolute_frame(id).x + 3.0;
+    let at = ui.absolute_frame(id).x + 2.0;
     let now = range(&ui);
     assert_eq!((now.value, now.min, now.max), (at.into(), 150.0, 300.0));
     ui.resize(WINDOW, 800.0, 500.0);
@@ -454,17 +454,17 @@ fn a_pane_the_user_collapsed_stays_so_when_the_window_is_wide_again() {
 }
 
 #[test]
-fn only_three_points_beside_the_line_are_the_dividers() {
+fn only_two_points_before_the_line_are_the_dividers() {
     let told = Told::default();
     let mut ui = adjustable(&told);
     let end = ui.find_by_test_id("end").unwrap();
     let frame = ui.absolute_frame(end);
     assert_eq!(frame.x + frame.width, 220.0, "it ends at the line");
     let y = frame.y + 20.0;
-    for (x, clicked) in [(216.9, 1), (217.1, 1), (219.9, 1), (200.0, 2)] {
+    for (x, clicked) in [(217.9, 1), (218.1, 1), (219.9, 1), (200.0, 2)] {
         let hit = ui.pointer_down(WINDOW, x, y, PointerButton::Primary);
         ui.pointer_up(WINDOW, x, y, PointerButton::Primary);
-        let wanted = if x < 217.0 { Some(end) } else { divider(&ui) };
+        let wanted = if x < 218.0 { Some(end) } else { divider(&ui) };
         assert_eq!((hit, told.clicks.get()), (wanted, clicked), "at {x}");
     }
 }
@@ -476,7 +476,8 @@ fn three_panes_have_two_dividers() {
         SplitView::new()
             .pane(pane("first").size(200.0).collapsible())
             .pane(pane("second").size(200.0).collapsible())
-            .pane(pane("third"))
+            // All of it takes presses.
+            .pane(Pane::new(Surface::new().grow().on_click(|| ())).limits(100.0, 500.0))
             .test_id("split")
             .into()
     };
@@ -494,25 +495,31 @@ fn three_panes_have_two_dividers() {
         ui.pointer_up(WINDOW, to, 300.0, PointerButton::Primary);
     };
     let (first, second) = ("split-divider-0", "split-divider-1");
-    assert_eq!(at(&ui, first), (197.0, 7.0));
-    assert_eq!(at(&ui, second), (398.0, 7.0));
+    assert_eq!(at(&ui, first), (198.0, 7.0));
+    assert_eq!(at(&ui, second), (399.0, 7.0));
     drag(&mut ui, 200.0, 250.0);
     drag(&mut ui, 451.0, 551.0);
     drag(&mut ui, 551.0, 260.0);
     // The middle pane is collapsed: one line in the middle of its divider, and to
-    // the right of that what brings the pane back. Neither lies over the other, whose focus ring it would cut.
+    // the right of that what brings the pane back. Neither lies over the other, whose
+    // focus ring it would cut.
     assert_eq!(at(&ui, first), (248.0, 5.0));
     assert_eq!(at(&ui, second), (253.0, 5.0));
     drag(&mut ui, 250.0, 200.0);
     assert_eq!(at(&ui, first), (198.0, 5.0));
     drag(&mut ui, 205.0, 405.0);
-    assert_eq!(at(&ui, first), (197.0, 7.0));
-    assert_eq!(at(&ui, second), (398.0, 7.0));
+    assert_eq!(at(&ui, first), (198.0, 7.0));
+    assert_eq!(at(&ui, second), (399.0, 7.0));
     // Both are: one beside the other at the edge, and each brings its own pane back.
     drag(&mut ui, 401.0, 210.0);
     drag(&mut ui, 199.0, 10.0);
     assert_eq!(at(&ui, first), (0.0, 5.0));
     assert_eq!(at(&ui, second), (5.0, 5.0));
+    for (x, divider) in [(2.0, first), (7.0, second)] {
+        let hit = ui.pointer_down(WINDOW, x, 300.0, PointerButton::Primary);
+        ui.pointer_up(WINDOW, x, 300.0, PointerButton::Primary);
+        assert_eq!(hit, ui.find_by_test_id(divider), "over the third pane");
+    }
     drag(&mut ui, 7.0, 157.0);
     assert_eq!(at(&ui, first), (0.0, 5.0));
     assert!(at(&ui, second).0 > 100.0);

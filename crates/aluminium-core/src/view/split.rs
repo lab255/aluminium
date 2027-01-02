@@ -400,8 +400,9 @@ impl From<SplitView> for View {
             }
         });
         el.handlers.on_split = on_change;
-        // The label of the pane before, and a divider that waits for this pane.
-        let (mut label, mut waits) = (None::<String>, None::<View>);
+        // The label of the pane before, and the dividers of collapsed panes: they lie
+        // over whatever pane is at their edge, so they come after all.
+        let (mut label, mut edges) = (None::<String>, Vec::new());
 
         for (i, pane) in panes.into_iter().enumerate() {
             let mut column = Column::new().child(pane.content);
@@ -447,16 +448,16 @@ impl From<SplitView> for View {
                 if let Some(split) = &composed {
                     let (between, edge) = split.divider(i - 1, label.as_deref(), hidden);
                     el.children.push(between);
-                    waits = Some(edge);
+                    edges.push(edge);
                 } else {
                     let divider = super::Divider::new().hidden(hidden);
                     el.children.push(divider.into());
                 }
             }
             el.children.push(column.into());
-            el.children.extend(waits.take());
             label = pane.label;
         }
+        el.children.extend(edges);
 
         if let Some(threshold) = collapse_below {
             if let Some(size) = crate::runtime::current_window_size() {
