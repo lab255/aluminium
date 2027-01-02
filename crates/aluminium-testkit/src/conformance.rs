@@ -1148,6 +1148,10 @@ fn form() -> Scenario {
     .click("Click me")
     .type_text(Locator::nth(WidgetKind::TextArea, 0), "line one\nline two")
     .expect_shown("clicks 1 notify false colour 2 size 1 qty 6.75 secret 7")
+    // What the controls themselves say; of drawn ones, to assistive technology.
+    .expect_text("Click me", "Click me")
+    .expect(Locator::nth(WidgetKind::Select, 0), Expect::Selected(2))
+    .expect(Locator::nth(WidgetKind::RadioGroup, 0), Expect::Selected(1))
     .snapshot("end")
 }
 
