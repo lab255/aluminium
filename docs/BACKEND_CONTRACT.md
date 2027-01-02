@@ -555,6 +555,10 @@ so the two can be compared.
   | a key | | a key | yes |
   | a key | | the pointer | no |
 
+  A key that takes away what has the focus, and moves the focus to what comes
+  in its place (Return on a button that brings the next page), closes no
+  surface: it counts.
+
   `UiCore::surface_counts` tells a backend whether a key opened or closed a
   dialog or a popover. A toolbar's items follow the same rule. Where the
   platform has a rule of its own beside it, that stays. What counts is what the

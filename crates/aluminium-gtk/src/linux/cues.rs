@@ -15,7 +15,7 @@
 //!   focus stays on a list of ours while the selection moves.
 
 use super::Shared;
-use aluminium_core::protocol::WindowId;
+use aluminium_core::protocol::{WidgetId, WindowId};
 use aluminium_core::SurfaceCounts;
 use gtk4::gdk;
 use gtk4::glib;
@@ -30,6 +30,8 @@ pub(crate) struct Cues {
     by_key: Cell<bool>,
     /// The key that is down.
     key: RefCell<Option<KeyPress>>,
+    /// The key that was let go last, if nothing was used since.
+    last: RefCell<Option<KeyPress>>,
     /// The last input was a key's, whether it counts or not.
     keyed: Cell<bool>,
     /// The dialogs and popovers opened so far ([`after_batch`]).
@@ -39,17 +41,59 @@ pub(crate) struct Cues {
 /// A key, as it was pressed.
 struct KeyPress {
     key: gdk::Key,
-    focus: Option<gtk4::Widget>,
+    focus: Option<glib::WeakRef<gtk4::Widget>>,
+    /// What the core does not count: the popover of GTK's (a drop-down's list)
+    /// or the alert of libadwaita's that the focus was in.
+    inside: Option<glib::WeakRef<gtk4::Widget>>,
     surfaces: SurfaceCounts,
 }
 
 impl KeyPress {
-    /// Whether it closed a surface. Escape only ever closes, and does not
-    /// count whatever it did.
-    fn closes(&self, shared: &Shared) -> bool {
-        let closed = shared.core.surface_counts().closed != self.surfaces.closed;
-        closed || self.key == gdk::Key::Escape
+    fn new(shared: &Shared, window: &gtk4::Window, key: gdk::Key) -> KeyPress {
+        let focus = RootExt::focus(window);
+        let around = std::iter::successors(focus.clone(), |w| w.parent());
+        let inside = around.into_iter().find(is_surface);
+        KeyPress {
+            key,
+            focus: focus.map(|w| w.downgrade()),
+            inside: inside.map(|w| w.downgrade()),
+            surfaces: shared.core.surface_counts(),
+        }
     }
+
+    /// Whether the focus is elsewhere now than where the key was pressed.
+    fn moved(&self, window: &gtk4::Window) -> bool {
+        let was = self.focus.as_ref().and_then(|w| w.upgrade());
+        was != RootExt::focus(window)
+    }
+
+    /// Whether it closed a surface: one that the core counts, or the one it
+    /// was pressed in, which the focus has left. Escape only ever closes, and
+    /// does not count whatever it did.
+    fn closes(&self, shared: &Shared, window: &gtk4::Window) -> bool {
+        let left = self.inside.as_ref().is_some_and(|inside| {
+            let (inside, now) = (inside.upgrade(), RootExt::focus(window));
+            let still = inside.zip(now);
+            !still.is_some_and(|(inside, now)| now == inside || now.is_ancestor(&inside))
+        });
+        let closed = shared.core.surface_counts().closed != self.surfaces.closed;
+        left || closed || self.key == gdk::Key::Escape
+    }
+
+    /// Whether it moved the focus, and closed nothing.
+    fn counts(&self, shared: &Shared, window: &gtk4::Window) -> bool {
+        self.moved(window) && !self.closes(shared, window)
+    }
+}
+
+/// Whether `widget` holds the focus until it closes, and the core does not
+/// know of it.
+fn is_surface(widget: &gtk4::Widget) -> bool {
+    #[cfg(feature = "libadwaita")]
+    if widget.is::<libadwaita::Dialog>() {
+        return true;
+    }
+    widget.is::<gtk4::Popover>()
 }
 
 impl Cues {
@@ -70,6 +114,14 @@ impl Cues {
             glib::Propagation::Proceed
         });
         window.add_controller(controller);
+        // A key that is down then is let go in another window, which this one
+        // does not hear of.
+        let kept = cues.clone();
+        window.connect_is_active_notify(move |window| {
+            if !window.is_active() {
+                kept.forget();
+            }
+        });
         let kept = cues.clone();
         window.connect_focus_visible_notify(move |window| {
             if GtkWindowExt::gets_focus_visible(window) && !kept.by_key.get() {
@@ -106,21 +158,17 @@ impl Cues {
                 if self.key.borrow().as_ref().is_some_and(|d| d.key == key) {
                     return;
                 }
-                self.key.replace(Some(KeyPress {
-                    key,
-                    focus: RootExt::focus(window),
-                    surfaces: shared.core.surface_counts(),
-                }));
+                self.last.take();
+                self.key.replace(Some(KeyPress::new(&shared, window, key)));
             }
             gdk::EventType::KeyRelease => {
                 let Some(press) = self.key.take() else {
                     return;
                 };
-                let gone = press.focus.as_ref().is_some_and(|w| !w.is_mapped());
-                let moved = press.focus != RootExt::focus(window);
-                if moved && !gone && !press.closes(&shared) {
+                if press.counts(&shared, window) {
                     self.show(window);
                 }
+                self.last.replace(Some(press));
             }
             _ => {}
         }
@@ -130,8 +178,13 @@ impl Cues {
     fn pressed(&self, window: &gtk4::Window) {
         self.by_key.set(false);
         self.keyed.set(false);
-        self.key.take();
+        self.forget();
         GtkWindowExt::set_focus_visible(window, false);
+    }
+
+    fn forget(&self) {
+        self.key.take();
+        self.last.take();
     }
 
     fn show(&self, window: &impl IsA<gtk4::Window>) {
@@ -162,11 +215,9 @@ pub(super) fn menu_asked(shared: &Shared, window: WindowId) {
 /// hears of neither keys nor presses there. It counts if it `moves`.
 pub(super) fn menu_key(shared: &Shared, window: WindowId, key: Option<gdk::Key>, moves: bool) {
     with(shared, window, |cues, window| {
-        cues.key.replace(key.map(|key| KeyPress {
-            key,
-            focus: RootExt::focus(window),
-            surfaces: shared.core.surface_counts(),
-        }));
+        cues.forget();
+        cues.key
+            .replace(key.map(|key| KeyPress::new(shared, window, key)));
         if moves {
             cues.show(window);
         }
@@ -201,8 +252,32 @@ pub(super) fn window_of(shared: &Shared, widget: &gtk4::Widget) -> Option<Window
 /// A focused surface of `window` took the key that is down.
 pub(super) fn used(shared: &Shared, window: WindowId) {
     with(shared, window, |cues, window| {
-        let closes = cues.key.borrow().as_ref().map(|key| key.closes(shared));
-        if closes != Some(true) {
+        let key = cues.key.borrow();
+        let closes = key.as_ref().is_some_and(|key| key.closes(shared, window));
+        drop(key);
+        if !closes {
+            cues.show(window);
+        }
+    });
+}
+
+/// The app moved the focus to `widget`. If the last key did that, it counts
+/// as one that moved it itself: GTK's buttons click a while after Return, and
+/// after Space is let go.
+pub(super) fn focus_asked(shared: &Shared, widget: WidgetId) {
+    let root = {
+        let state = shared.state.borrow();
+        state.widgets.get(&widget).map(|entry| entry.native.root())
+    };
+    let window = root.and_then(|root| window_of(shared, &root));
+    let Some(window) = window else {
+        return;
+    };
+    with(shared, window, |cues, window| {
+        let last = cues.last.borrow();
+        let counts = last.as_ref().is_some_and(|key| key.counts(shared, window));
+        drop(last);
+        if counts {
             cues.show(window);
         }
     });
