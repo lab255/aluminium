@@ -20,6 +20,7 @@ use aluminium_core::components::content::{
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Event, Key, Modifiers, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{Pane, SplitView};
 
 use super::drawn_alert::parts_of;
 use super::driver::Win32TestDriver;
@@ -30,13 +31,15 @@ use crate::alert_layout::Area;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Controls::{EM_GETFIRSTVISIBLELINE, EM_GETSEL, EM_SETSEL};
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::Input::Pointer::{
     InitializeTouchInjection, InjectTouchInput, POINTER_FLAGS, POINTER_FLAG_DOWN,
     POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
     POINTER_TOUCH_INFO, TOUCH_FEEDBACK_NONE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    SendMessageW, SetWindowPos, PT_TOUCH, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    GetCursorPos, SendMessageW, SetWindowPos, CB_GETDROPPEDSTATE, CB_SHOWDROPDOWN, LB_GETTOPINDEX,
+    PT_TOUCH, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, WM_KEYDOWN,
 };
 
 /// Whether this process has put a finger on the screen.
@@ -623,4 +626,274 @@ fn a_finger_scrolls_an_alert_in_a_short_window() {
     assert!(answers.borrow().is_empty());
     driver.respond_to_next_alert(Some(2));
     wait(&mut driver, &answers, 1);
+}
+
+/// What an open `Select` shows: the first choice in view, and whether it is open still.
+fn choices(combo: HWND) -> (isize, bool) {
+    let list = super::select_list::of(combo).expect("a list");
+    // SAFETY: plain queries of live windows.
+    unsafe {
+        let top = SendMessageW(list, LB_GETTOPINDEX, None, None).0;
+        let open = SendMessageW(combo, CB_GETDROPPEDSTATE, None, None).0 != 0;
+        (top, open)
+    }
+}
+
+/// A window in front with a `Select` of `count` choices, and what is chosen in it.
+fn select(count: u32) -> (Win32TestDriver, HWND, Rc<RefCell<Vec<usize>>>) {
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let c = chosen.clone();
+    let mut driver = start(window(move || {
+        let c = c.clone();
+        let names: Vec<_> = (0..count).map(|i| format!("Choice {i}")).collect();
+        Select::new(names)
+            .on_select(move |i| c.borrow_mut().push(i))
+            .into()
+    }));
+    in_front(&mut driver);
+    let combo = driver.hwnd(nth(&driver, WidgetKind::Select, 0)).unwrap();
+    (driver, combo, chosen)
+}
+
+/// Open the choices, and the middle of them.
+fn open_choices(driver: &mut Win32TestDriver, combo: HWND) -> POINT {
+    // SAFETY: a message to a live window of this thread.
+    unsafe { SendMessageW(combo, CB_SHOWDROPDOWN, Some(WPARAM(1)), None) };
+    driver.run_for(OPEN);
+    assert!(choices(combo).1);
+    middle(super::select_list::of(combo).unwrap())
+}
+
+/// `at`, or a place beside it where the mouse pointer is not. Once a finger was there
+/// Windows keeps a small window of its own over the pointer, which would take the next one.
+fn beside_pointer(at: POINT) -> POINT {
+    let mut pointer = POINT::default();
+    // SAFETY: a plain query.
+    unsafe { GetCursorPos(&mut pointer) }.expect("a pointer");
+    let near = (at.x - pointer.x).abs() < 20 && (at.y - pointer.y).abs() < 20;
+    let x = at.x + if near { 40 } else { 0 };
+    POINT { x, ..at }
+}
+
+/// A pull scrolls the open choices of a `Select` both ways and chooses nothing. A tap
+/// chooses what is under it.
+#[test]
+fn a_finger_scrolls_the_choices_of_a_select() {
+    let _serial = serial();
+    let (mut driver, combo, chosen) = select(200);
+    let at = open_choices(&mut driver, combo);
+    pull(&mut driver, at, (0, -120));
+    let (up, open) = choices(combo);
+    assert!(up >= 3 && open, "{up} {open}");
+    pull(&mut driver, at, (0, 60));
+    let (down, open) = choices(combo);
+    assert!((1..up).contains(&down) && open, "{up} {down} {open}");
+    assert!(chosen.borrow().is_empty(), "{chosen:?}");
+    tap(&mut driver, at);
+    let (top, open) = choices(combo);
+    let chosen = chosen.borrow();
+    assert!(!open && chosen.len() == 1, "{chosen:?}");
+    assert!(chosen[0] as isize > top, "{chosen:?} {top}");
+}
+
+/// Choices that are all in view leave the finger to Windows, which takes it for the mouse:
+/// it chooses where it lifts.
+#[test]
+fn a_finger_on_a_short_select_chooses_where_it_lifts() {
+    let _serial = serial();
+    let (mut driver, combo, chosen) = select(8);
+    let at = open_choices(&mut driver, combo);
+    let list = screen_rect(super::select_list::of(combo).unwrap());
+    let choice = (list.bottom - list.top) / 8;
+    pull(&mut driver, at, (0, -2 * choice));
+    assert!(!choices(combo).1);
+    let chosen = chosen.borrow();
+    assert!(matches!(chosen[..], [1..=3]), "{chosen:?}");
+}
+
+/// The choices swing on after a finger that was quick. One that lands ends that, and its
+/// tap chooses nothing. A pull scrolls on from there.
+#[test]
+fn a_finger_ends_the_swing_of_a_selects_choices() {
+    let _serial = serial();
+    let (mut driver, combo, chosen) = select(400);
+    let at = open_choices(&mut driver, combo);
+    finger(&mut driver, at, (0, -120), 5, true);
+    let (free, _) = choices(combo);
+    assert!(free >= 10, "{free}");
+    // Above where the swing is: the choices would go back if it counted for that.
+    let above = POINT {
+        y: at.y - 200,
+        ..at
+    };
+    for (lands, by, steps) in [("taps", 0, 3), ("pulls", -60, 12)] {
+        stroke(&mut driver, at, (0, -120), 5, true);
+        let (before, _) = choices(combo);
+        stroke(&mut driver, beside_pointer(above), (0, by), steps, by == 0);
+        let (ended, open) = choices(combo);
+        assert!(ended >= before && open, "{lands}: {before} {ended} {open}");
+        driver.run_for(Duration::from_millis(600));
+        let (now, open) = choices(combo);
+        assert!(now == ended && open, "{lands}: {ended} {now} {open}");
+        assert!(chosen.borrow().is_empty(), "{lands}: {chosen:?}");
+        if by != 0 {
+            assert!(now > before, "{before} {now}");
+        }
+    }
+    tap(&mut driver, at);
+    assert!(!choices(combo).1);
+    assert_eq!(chosen.borrow().len(), 1);
+}
+
+/// Choices that close while they swing are still where they open again, and a tap chooses:
+/// it ends no swing.
+#[test]
+fn a_select_closed_in_a_swing_opens_without_it() {
+    let _serial = serial();
+    let (mut driver, combo, chosen) = select(400);
+    let at = open_choices(&mut driver, combo);
+    stroke(&mut driver, at, (0, -120), 5, true);
+    assert!(choices(combo).1);
+    let escape = Some(WPARAM(VK_ESCAPE.0.into()));
+    // SAFETY: messages to a live window of this thread.
+    unsafe {
+        SendMessageW(combo, WM_KEYDOWN, escape, None);
+        assert!(!choices(combo).1);
+        SendMessageW(combo, CB_SHOWDROPDOWN, Some(WPARAM(1)), None);
+    }
+    let opened = choices(combo);
+    driver.run_for(OPEN);
+    assert_eq!(choices(combo), opened);
+    assert!(chosen.borrow().is_empty(), "{chosen:?}");
+    tap(&mut driver, at);
+    assert_eq!((choices(combo).1, chosen.borrow().len()), (false, 1));
+}
+
+/// A drawn menu that closes while it swings leaves nothing of that to the next popup: a
+/// tap in the choices of a `Select` chooses.
+#[test]
+fn a_menu_closed_in_a_swing_leaves_the_next_tap() {
+    let _serial = serial();
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let c = chosen.clone();
+    let mut driver = start(window(move || {
+        let c = c.clone();
+        let names: Vec<_> = (0..200).map(|i| format!("Choice {i}")).collect();
+        let items = || {
+            (0..100).fold(Menu::new(""), |menu, i| {
+                menu.item(MenuItem::new(format!("Item {i}"), || {}))
+            })
+        };
+        Column::new()
+            .child(
+                Surface::new()
+                    .padding(8.0)
+                    .child(Text::new("row"))
+                    .context_menu(items),
+            )
+            .child(Select::new(names).on_select(move |i| c.borrow_mut().push(i)))
+            .into()
+    }));
+    in_front(&mut driver);
+    open_menu(&mut driver);
+    let (x, y) = centre(shown(&driver)[0].area);
+    driver.run_for(OPEN);
+    stroke(&mut driver, POINT { x, y }, (0, -120), 5, true);
+    assert!(shown(&driver)[0].scroll > 0);
+    super::tests_drawn_menus::tap(&mut driver, VK_ESCAPE);
+    assert!(shown(&driver).is_empty());
+    let combo = driver.hwnd(nth(&driver, WidgetKind::Select, 0)).unwrap();
+    let at = open_choices(&mut driver, combo);
+    tap(&mut driver, at);
+    assert_eq!((choices(combo).1, chosen.borrow().len()), (false, 1));
+}
+
+/// A finger that lands while a table swings ends that, and the table stays where it is.
+/// Its own pull scrolls on from there.
+#[test]
+fn a_finger_ends_the_swing_of_a_table() {
+    let _serial = serial();
+    let mut driver = start(window(|| rows(2000).into()));
+    in_front(&mut driver);
+    let table = nth(&driver, WidgetKind::Table, 0);
+    let (body, _) = super::table::tests::rows_window(&driver, table);
+    let r = screen_rect(body);
+    let x = middle(body).x;
+    let low = POINT {
+        x,
+        y: r.bottom - 12,
+    };
+    let high = POINT { x, y: r.top + 12 };
+    for (lands, from, by, steps) in [("taps", high, 0, 3), ("pulls", low, -90, 12)] {
+        let swing = (high.y + 30 - low.y).max(-120);
+        stroke(&mut driver, low, (0, swing), 5, true);
+        let before = offset(&driver, table);
+        stroke(&mut driver, beside_pointer(from), (0, by), steps, by == 0);
+        let ended = offset(&driver, table);
+        assert!(ended >= before, "{lands}: {before} {ended}");
+        driver.run_for(Duration::from_millis(600));
+        let now = offset(&driver, table);
+        assert_eq!(now, ended, "{lands}");
+        if by != 0 {
+            assert!(now >= before + 30.0, "{before} {now}");
+        }
+    }
+}
+
+/// A finger drags the divider of a split view, beside a pane that scrolls, just pulled or
+/// not, and also where the page round it scrolls: the pane follows it, and nothing
+/// scrolls.
+#[test]
+fn a_finger_drags_a_divider() {
+    let _serial = serial();
+    for in_page in [false, true] {
+        let sizes = Rc::new(RefCell::new(Vec::<f32>::new()));
+        let told = sizes.clone();
+        let mut driver = start(window(move || {
+            let told = told.clone();
+            let rows = (0..60).map(|n| Text::new(format!("row {n}")));
+            let rows = rows.fold(Column::new(), |all, row| all.child(row));
+            let split = SplitView::new()
+                .pane(Pane::new(Scroll::new(rows)).size(200.0))
+                .pane(Pane::new(Text::new("content")))
+                .on_change(move |change| told.borrow_mut().push(change.sizes[0]));
+            let split = Column::new().height(200.0).child(split);
+            match in_page {
+                true => {
+                    let below = Text::new("below").height(900.0);
+                    Scroll::new(Column::new().child(split).child(below)).into()
+                }
+                false => split.into(),
+            }
+        }));
+        in_front(&mut driver);
+        let pane = nth(&driver, WidgetKind::Scroll, usize::from(in_page));
+        let view = driver.hwnd(pane).unwrap();
+        // On the line, which is next to the pane.
+        let line = |view| POINT {
+            x: screen_rect(view).right + 1,
+            y: middle(view).y,
+        };
+        let tops = |driver: &Win32TestDriver| -> Vec<i32> {
+            let all = (0..=usize::from(in_page)).map(|n| nth(driver, WidgetKind::Scroll, n));
+            all.map(|id| scrolled(driver, id)).collect()
+        };
+        for pulled in [false, true] {
+            if pulled {
+                let from = middle(view);
+                pull(&mut driver, from, (0, -60));
+                assert!(scrolled(&driver, pane) >= 20);
+            }
+            let what = format!("in a page: {in_page}, pulled before: {pulled}");
+            let (before, width) = (tops(&driver), screen_rect(view));
+            let size = sizes.borrow().last().copied().unwrap_or(200.0);
+            let from = line(view);
+            pull(&mut driver, from, (60, 0));
+            let wider = screen_rect(view).right - width.right;
+            assert!((55..=65).contains(&wider), "{what}: {wider}");
+            let last = sizes.borrow().last().copied().expect("a change");
+            assert!(last > size, "{what}: {size} {last}");
+            assert_eq!(tops(&driver), before, "{what}");
+        }
+    }
 }
