@@ -196,22 +196,31 @@ fn none_selected() {
         });
         let field = field.expect("the field");
         let list = named(&d, "Rows");
-        let mut without = None;
-        for _ in 0..2 {
+        // Before it ever had the focus: no ring.
+        d.perform(field, NativeAction::Focus);
+        d.run_for(DRAWN);
+        let without = d.capture(MAIN).expect("a capture");
+        // AppKit draws none in an app that is not the active one.
+        let active = || NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+        for round in 0..2 {
+            let what = format!("{what}, round {round}");
             d.perform(field, NativeAction::Focus);
             d.key(Key::Tab, Modifiers::NONE);
             assert!(d.focus().is_some_and(|id| id != field), "{what}: Tab");
             assert!(d.ring().is_some(), "{what}: after Tab");
             d.run_for(DRAWN);
-            let tabbed = d.capture(MAIN).expect("a capture");
+            let (tabbed, front) = (d.capture(MAIN).expect("a capture"), active().isActive());
             // Below the rows.
             click_in(&mut d, list, (100.0, 180.0));
             assert_eq!(d.ring(), None, "{what}: after a click");
             d.run_for(DRAWN);
             let clicked = d.capture(MAIN).expect("a capture");
-            let sides = edges_that_differ(&d, list, &tabbed, &clicked);
-            assert_eq!(sides, [seen(); 4], "{what}: the ring, to look at");
-            without = Some(clicked);
+            let sides = [&tabbed, &clicked].map(|c| edges_that_differ(&d, list, c, &without));
+            assert_eq!(
+                sides,
+                [[seen(); 4], [false; 4]],
+                "{what}: the ring after Tab, and after a click (the app is active: {front})"
+            );
         }
         d.key(Key::Tab, Modifiers::SHIFT);
         d.key(Key::Tab, Modifiers::NONE);
@@ -219,7 +228,7 @@ fn none_selected() {
         assert_eq!(d.ring().is_some(), rows == 0, "{what}: after an arrow");
         d.run_for(DRAWN);
         let arrow = d.capture(MAIN).expect("a capture");
-        let sides = edges_that_differ(&d, list, &arrow, &without.expect("one"));
+        let sides = edges_that_differ(&d, list, &arrow, &without);
         assert_eq!(
             sides,
             [seen() && rows == 0; 4],
