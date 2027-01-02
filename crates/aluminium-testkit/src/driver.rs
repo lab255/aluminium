@@ -43,11 +43,11 @@
 //! stays put. A real backend spends wall-clock time settling, so a timer
 //! in a conformance scenario should be longer than `settle`.
 
-use crate::a11y::{A11yCompare, A11yTree};
+use crate::a11y::{A11yCompare, A11yNode, A11yTree};
 use crate::headless::{snapshot_in, HeadlessTarget};
 use crate::scenario::{Field, Input, Motion, PointerPress, ScenarioTarget, WindowAction};
 use crate::tree::{frame, Tree, WindowInfo};
-use aluminium_core::headless::HeadlessUi;
+use aluminium_core::headless::{FakeWidget, HeadlessUi};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::{App, NativeParent, PointerButton, Rect, WidgetId, WidgetKind, WindowId};
 use std::collections::BTreeSet;
@@ -246,6 +246,15 @@ pub trait TestDriverExt: BackendTestDriver {
     /// format of [`crate::a11y`].
     fn accessibility_dump(&self) -> Result<String, String> {
         Err("this driver does not dump the platform accessibility tree".to_string())
+    }
+
+    /// What assistive technology is told of widget `id`: its line of
+    /// [`accessibility_dump`](Self::accessibility_dump), with the name the
+    /// platform gives it, also where that is the text in it. `Ok(None)` (the
+    /// default): this driver does not read one element.
+    fn accessibility_element(&self, id: WidgetId) -> Result<Option<String>, String> {
+        let _ = id;
+        Ok(None)
     }
 
     /// The widgets mounted in `windows` as the native toolkit holds them:
@@ -1515,6 +1524,20 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         }
     }
 
+    /// What the platform tells of it, not what the shadow has.
+    fn element(&self, id: WidgetId) -> Result<Option<A11yNode>, String> {
+        let line = self.driver.accessibility_element(id)?;
+        line.map(|line| A11yNode::parse(&line)).transpose()
+    }
+
+    fn scroll_into_reach(&mut self, id: WidgetId) -> Result<(), String> {
+        self.scroll_to(id).map(drop)
+    }
+
+    fn reference(&self, id: WidgetId) -> Option<&FakeWidget> {
+        self.shadow.reference(id)
+    }
+
     /// The driver's value, if it equals the shadow's.
     fn read_field(&self, id: WidgetId, field: Field) -> Result<Option<String>, String> {
         let want = self.shadow.read_field(id, field)?;
@@ -1813,6 +1836,10 @@ impl TestDriverExt for HeadlessDriver {
 
     fn accessibility_dump(&self) -> Result<String, String> {
         Ok(self.target.ui.a11y_tree())
+    }
+
+    fn accessibility_element(&self, id: WidgetId) -> Result<Option<String>, String> {
+        Ok(self.target.element(id)?.map(|element| element.line()))
     }
 
     fn capabilities(&self) -> Option<aluminium_core::Capabilities> {

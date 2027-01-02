@@ -190,6 +190,14 @@ impl Win32TestDriver {
             .map_err(|e| format!("UI Automation dump failed: {e}"))
     }
 
+    /// Widget `id`'s line of [`a11y_tree`](Self::a11y_tree), with the name
+    /// UI Automation gives it, also where that is the text in it.
+    pub fn a11y_element(&self, id: WidgetId) -> Result<String, String> {
+        let value_of = |id: WidgetId| self.snapshot(id).and_then(|s| s.value);
+        super::uia::element(&self.session.shared, &value_of, id)
+            .map_err(|e| format!("UI Automation has no {id}: {e}"))
+    }
+
     /// For this crate's tests: the channels still animating, and whether
     /// the animation timer runs.
     #[cfg(test)]

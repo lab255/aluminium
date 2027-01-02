@@ -8,7 +8,7 @@
 //! text.
 
 use aluminium_core::inspect::WidgetSnapshot;
-use aluminium_core::{NativeParent, Rect, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{AccessibilityRole, NativeParent, Rect, WidgetId, WidgetKind, WindowId};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
@@ -59,6 +59,16 @@ pub struct NodeInfo {
     ///
     /// [`Locator::Role`]: crate::Locator::Role
     pub button_role: aluminium_core::ButtonRole,
+    /// What it is to assistive technology, as the reference has it
+    /// ([`role_of`]), to locate a control that is drawn on a surface by what
+    /// it is ([`Locator::Nth`]).
+    ///
+    /// [`Locator::Nth`]: crate::Locator::Nth
+    pub role: AccessibilityRole,
+    /// Whether it is a surface that assistive technology passes over, as the
+    /// reference has it: the box a field is drawn in
+    /// ([`FakeWidget::is_presentational`](aluminium_core::headless::FakeWidget::is_presentational)).
+    pub presentational: bool,
     /// The accessible name the app gave it (`Prop::AccessibilityLabel`),
     /// as the reference applied it, to locate a widget that shows no text
     /// of its own ([`Locator::Label`]).
@@ -81,10 +91,84 @@ pub struct Tree {
     pub problems: Vec<String>,
 }
 
+/// The role of a widget of `kind`: the one it was `given`
+/// (`Prop::AccessibilityRole`, of a surface or an image), else its kind's. A
+/// surface that takes clicks is a button.
+pub fn role_of(
+    kind: WidgetKind,
+    given: Option<AccessibilityRole>,
+    clickable: bool,
+) -> AccessibilityRole {
+    match given {
+        Some(role) if matches!(kind, WidgetKind::Surface | WidgetKind::Image) => role,
+        _ if kind == WidgetKind::Surface && clickable => AccessibilityRole::Button,
+        _ => kind.accessibility_role(),
+    }
+}
+
+/// The kind of control that a surface with this role is drawn as, if it is
+/// one: a themed control, which a user meets as they meet the platform's own.
+pub fn drawn_kind(role: AccessibilityRole) -> Option<WidgetKind> {
+    use AccessibilityRole as R;
+    Some(match role {
+        R::Button => WidgetKind::Button,
+        R::Checkbox => WidgetKind::Checkbox,
+        R::Switch => WidgetKind::Switch,
+        R::Slider => WidgetKind::Slider,
+        R::SpinButton => WidgetKind::NumberInput,
+        R::ProgressIndicator => WidgetKind::ProgressBar,
+        R::PopUpButton => WidgetKind::Select,
+        R::RadioGroup => WidgetKind::RadioGroup,
+        _ => return None,
+    })
+}
+
+impl NodeInfo {
+    /// The control that this surface is drawn as; `None` for another widget.
+    pub fn drawn(&self) -> Option<WidgetKind> {
+        let surface = self.state.as_ref()?.kind == WidgetKind::Surface;
+        surface.then(|| drawn_kind(self.role)).flatten()
+    }
+
+    /// The kind it is found as: the control it is drawn as, else its own. A
+    /// drawn button is found by its title; surfaces that only take a click are
+    /// buttons too. `None` for a surface that is no widget to a user.
+    pub fn shown_kind(&self) -> Option<WidgetKind> {
+        if self.presentational {
+            return None;
+        }
+        let drawn = self.drawn().filter(|kind| *kind != WidgetKind::Button);
+        Some(drawn.unwrap_or(self.state.as_ref()?.kind))
+    }
+}
+
 impl Tree {
     /// The node with this id.
     pub fn node(&self, id: WidgetId) -> Option<&NodeInfo> {
         self.nodes.iter().find(|n| n.id == id)
+    }
+
+    /// The control that widget `id` is drawn as ([`NodeInfo::drawn`]).
+    pub fn drawn(&self, id: WidgetId) -> Option<WidgetKind> {
+        self.node(id)?.drawn()
+    }
+
+    /// The `index`-th option of the radio group drawn on surface `group`.
+    pub fn radio_button(&self, group: WidgetId, index: usize) -> Result<WidgetId, String> {
+        let within = |node: &NodeInfo| {
+            let mut parent = container_of(node.parent);
+            while let Some(id) = parent {
+                if id == group {
+                    return true;
+                }
+                parent = self.node(id).and_then(|n| container_of(n.parent));
+            }
+            false
+        };
+        let options = self.in_order().into_iter();
+        let mut options = options.filter(|n| n.role == AccessibilityRole::RadioButton && within(n));
+        let option = options.nth(index).map(|n| n.id);
+        option.ok_or_else(|| format!("{group} has no option {index}"))
     }
 
     /// Whether `id` is hidden: its own state says so, or a native ancestor
@@ -228,6 +312,8 @@ impl Tree {
                 clickable: false,
                 context_menu: false,
                 button_role: aluminium_core::ButtonRole::Normal,
+                role: state.kind.accessibility_role(),
+                presentational: false,
                 a11y_label: None,
                 state: Some(state),
             });

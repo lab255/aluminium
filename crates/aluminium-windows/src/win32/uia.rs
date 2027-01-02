@@ -34,7 +34,7 @@ use super::util::{key, ComGuard};
 use super::widget_focus::focus_owner;
 use super::Win32Content;
 
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{E_INVALIDARG, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationLegacyIAccessiblePattern,
@@ -90,6 +90,7 @@ pub(super) fn dump(shared: &Win32Content, value_of: ValueOf<'_>) -> windows::cor
         shared,
         walker,
         value_of,
+        content_names: false,
     };
     let mut out = String::new();
     for hwnd in windows {
@@ -100,6 +101,38 @@ pub(super) fn dump(shared: &Win32Content, value_of: ValueOf<'_>) -> windows::cor
         let _ = writeln!(out, "window {title:?}");
         dumper.children(&element, 1, &mut out)?;
     }
+    Ok(out)
+}
+
+/// The line of [`dump`] for widget `id`, with the name it has from the text in
+/// it, if that is its name.
+pub(super) fn element(
+    shared: &Win32Content,
+    value_of: ValueOf<'_>,
+    id: WidgetId,
+) -> windows::core::Result<String> {
+    let none = || windows::core::Error::from(E_INVALIDARG);
+    let of = |w: &super::state::WidgetData| (w.kind, w.hwnd);
+    let widget = shared.state.borrow().widgets.get(&id.0).map(of);
+    let (kind, hwnd) = widget.ok_or_else(none)?;
+    // Declared first, so dropped after every interface below.
+    let _com = ComGuard::init();
+    // SAFETY: standard in-process activation of a system COM class, then
+    // plain COM calls on it and on a live window of this thread.
+    let (walker, element) = unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let element = automation.ElementFromHandle(hwnd)?;
+        (automation.ControlViewWalker()?, element)
+    };
+    let dumper = Dumper {
+        shared,
+        walker,
+        value_of,
+        content_names: true,
+    };
+    let mut out = String::new();
+    dumper.line(&element, id, kind, hwnd, 0, &mut out)?;
     Ok(out)
 }
 
@@ -145,6 +178,8 @@ struct Dumper<'a> {
     shared: &'a Win32Content,
     walker: IUIAutomationTreeWalker,
     value_of: ValueOf<'a>,
+    /// Whether a name that a widget has from the text in it is written.
+    content_names: bool,
 }
 
 impl Dumper<'_> {
@@ -223,7 +258,7 @@ impl Dumper<'_> {
             .widgets
             .get(&id.0)
             .is_some_and(|w| super::a11y::content_names(w.kind, &w.a11y, w.clickable));
-        if !name.is_empty() && !from_content {
+        if !name.is_empty() && (self.content_names || !from_content) {
             let _ = write!(out, " {name:?}");
         }
         let automation_id = unsafe { element.CurrentAutomationId() }?.to_string();

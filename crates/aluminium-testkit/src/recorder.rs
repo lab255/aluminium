@@ -1164,6 +1164,12 @@ impl Mirror {
                     clickable: w.clickable,
                     context_menu: w.context_menu,
                     button_role: w.button_role,
+                    role: crate::tree::role_of(w.kind, w.a11y_role, w.clickable),
+                    presentational: w.a11y_role == Some(aluminium_core::AccessibilityRole::Group)
+                        && w.kind == WidgetKind::Surface
+                        && w.a11y_label.is_none()
+                        && w.test_id.is_none()
+                        && !w.clickable,
                     a11y_label: w.a11y_label.clone(),
                     state: Some(self.snapshot(*id, w)),
                 })

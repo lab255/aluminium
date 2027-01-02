@@ -784,7 +784,7 @@ fn toolbar_behind_dialog(toolbar_is: ModalToolbar) -> Scenario {
                 let notice = notice.toolbar(toolbar_is).show();
                 *shown.borrow_mut() = Some(notice);
             });
-            let said = Text::dynamic(move || format!("ran {}", ran.get()));
+            let said = Text::dynamic(move || format!("ran {}", ran.get())).test_id("said");
             Column::new().padding(16.0).child(open).child(said).into()
         };
         let toolbar = move || {
@@ -802,10 +802,7 @@ fn toolbar_behind_dialog(toolbar_is: ModalToolbar) -> Scenario {
     .click_toolbar_item("Delete")
     .click_toolbar_item("Pin")
     .wait(300)
-    .expect(
-        Locator::nth(WidgetKind::Label, 0),
-        Expect::Text(format!("ran Delete, {meanwhile}")),
-    )
+    .expect_text(Locator::test_id("said"), format!("ran Delete, {meanwhile}"))
     .expect_shown(&format!("ran Delete, {meanwhile}"))
     .click("Done")
     .click_toolbar_item("Pin")
