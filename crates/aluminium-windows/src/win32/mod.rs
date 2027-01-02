@@ -191,6 +191,8 @@ mod tests_focus_state;
 #[cfg(test)]
 mod tests_fonts;
 #[cfg(test)]
+mod tests_given_back;
+#[cfg(test)]
 mod tests_hooks;
 #[cfg(test)]
 mod tests_hover;
