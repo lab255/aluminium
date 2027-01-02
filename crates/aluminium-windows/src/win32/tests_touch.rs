@@ -24,14 +24,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SendMessageW, SetWindowPos, PT_TOUCH, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
 };
 
+/// How long a window is up before a finger comes.
+const OPEN: Duration = Duration::from_secs(1);
+
 /// The window in front, where there is room on the screen for every pull: a touch beyond
-/// its edge is refused.
+/// its edge is refused. And up for a while: Windows does not always ask a window that has
+/// only just opened which pulls it wants, and its finger is the mouse then.
 fn in_front(driver: &mut Win32TestDriver) {
     let top = driver.window_hwnd(WindowId(1)).unwrap();
     let how = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
     // SAFETY: a live window of this thread.
     unsafe { SetWindowPos(top, None, 200, 200, 0, 0, how) }.expect("the window moves");
     to_front(driver);
+    driver.run_for(OPEN);
 }
 
 fn touch(at: POINT, flags: POINTER_FLAGS) -> windows::core::Result<()> {
