@@ -10,6 +10,7 @@ use aluminium_core::protocol::{
 use super::driver::{edit_text, Win32TestDriver};
 use super::driver_shell::{screen_rect, type_into, HOOK_SETTLE};
 use super::text::get_window_text;
+use crate::logic::to_px;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::MapWindowPoints;
@@ -40,7 +41,8 @@ impl Win32TestDriver {
     }
 
     /// A widget's native rectangle in logical points, relative to its
-    /// protocol parent's coordinate space (the space of `SetFrame`).
+    /// protocol parent's coordinate space (the space of `SetFrame`). A text
+    /// field's is its drawn box, not the editor's window inside its border.
     pub(super) fn native_frame(&self, id: WidgetId) -> Option<Rect> {
         self.placed_frame(id, false)
     }
@@ -148,6 +150,16 @@ impl Win32TestDriver {
         unsafe {
             MapWindowPoints(None, Some(window.hwnd), &mut corners[..2]);
             MapWindowPoints(Some(parent), Some(window.hwnd), &mut corners[2..]);
+        }
+        // An editor is its field's drawn box, and its window stays inside the
+        // box's border: where the window is as that rule has it, its widget is
+        // the box. Where it is not, this says so.
+        let (top, height) = (to_px(w.frame.y, dpi), to_px(w.frame.height, dpi));
+        let inside = super::frames::inside_field_chrome(&st, w, top, height, dpi);
+        let [near, far, origin] = corners;
+        if inside == (near.y - origin.y, far.y - near.y) {
+            corners[0].y += top - inside.0;
+            corners[1].y += (top + height) - (inside.0 + inside.1);
         }
         // Edges in window space, converted as the core snaps them (a device
         // pixel over the scale, in f64), and the frame taken from them as

@@ -445,6 +445,44 @@ fn arrows_move_within_the_bar_tab_leaves_it_and_f6_returns_to_the_content() {
     assert!(driver.take_error().is_none());
 }
 
+/// Out of the toolbar, Tab goes to the header of a table first, and F6 to its rows.
+#[test]
+fn tab_leaves_the_bar_for_a_header_and_f6_for_the_rows() {
+    let _serial = serial();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Files", || {
+                super::tests_interaction::sorting_table("table").into()
+            })
+            .size(520.0, 300.0)
+            .toolbar(|| Toolbar::new().item(ToolbarItem::button("Add"))),
+        ),
+    );
+    let table = nth(&driver, WidgetKind::Table, 0);
+    let now = |d: &Win32TestDriver| (d.focused(), super::table::tests::title(d, table));
+    let press = |d: &mut Win32TestDriver, key: Key| {
+        d.key_press(W, key, Modifiers::NONE).unwrap();
+        d.pump(SETTLE);
+    };
+    // The window opens with the keyboard in no control: F6 takes it to the bar, and from
+    // there to the first control.
+    press(&mut driver, Key::F(6));
+    assert!(driver.toolbar_focus(W).is_some());
+    press(&mut driver, Key::F(6));
+    assert_eq!(now(&driver), (Some(table), None));
+    press(&mut driver, Key::ArrowDown);
+    assert_eq!(driver.table_selection(table).unwrap().lead, Some(0));
+
+    press(&mut driver, Key::F(6));
+    press(&mut driver, Key::Tab);
+    assert_eq!(now(&driver), (Some(table), Some(0)));
+    // Back to the table that had it, which is a focus that comes back.
+    press(&mut driver, Key::F(6));
+    press(&mut driver, Key::F(6));
+    assert_eq!(now(&driver), (Some(table), None));
+    assert!(driver.take_error().is_none());
+}
+
 #[test]
 fn focus_comes_back_to_the_overflow_button_after_its_menu_closes() {
     let _serial = serial();

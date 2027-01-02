@@ -315,10 +315,13 @@ impl Surface {
     /// [`ButtonRole::Default`], plain Return clicks it when the focused
     /// widget does not take the key; with [`ButtonRole::Cancel`], plain
     /// Escape does. The surface must be clickable (`on_click`) and is
-    /// skipped while hidden or disabled. Among several, the topmost
-    /// surface (last in document order, such as a popover's) wins, ahead
-    /// of the window's native buttons. Themed buttons set this from their
-    /// role. See "Keyboard dispatch" in `docs/BACKEND_CONTRACT.md`.
+    /// skipped while hidden or disabled. Among several, the first in
+    /// document order wins, whether it is a surface or a native button. A
+    /// surface that is hidden from assistive technology
+    /// ([`a11y_hidden`](Self::a11y_hidden)) is no button to a user but, like
+    /// a popover's backdrop, what has the key while it is there: it comes
+    /// before all buttons, the topmost (last in document order) of several
+    /// first. Themed buttons set this from their role. See "Keyboard dispatch" in `docs/BACKEND_CONTRACT.md`.
     ///
     /// Needs [`Capabilities::surface_button_roles`]; without it the core
     /// warns once when the surface mounts and sends nothing. `Normal` and `Destructive` have no

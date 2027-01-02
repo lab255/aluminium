@@ -55,7 +55,9 @@ pub use ios::{launch, NativeDriver};
 #[cfg(target_os = "macos")]
 pub use macos::{launch, launch_for_capture, launch_production, NativeDriver};
 #[cfg(target_os = "windows")]
-pub use windows::{launch, launch_for_capture, launch_production, NativeDriver};
+pub use windows::{
+    launch, launch_for_capture, launch_production, launch_with_metrics, Controls, NativeDriver,
+};
 
 /// The environment a visual capture holds: reduced motion, no accent
 /// override, normal contrast, text at 1x.
