@@ -4001,6 +4001,9 @@ limits, step and spoken text, and makes it adjustable. A client that sets or ste
 read back is the app's next `AccessibilityRange`.
 
 * A disabled surface, and one behind a blocking alert, refuses: no event.
+* The core's drawn sliders have one, in place of `Value` and `Range`. A surface
+  with the `Slider` role that has only those two can be read, and not set: a
+  backend makes no press of a value it is asked for.
 * Where the backend has no `split_views`, also on a surface with the
   `Separator` role: the divider of a split view that the core composes. UI
   Automation has one with a range as a `Thumb` with `RangeValue`, as W3C maps a

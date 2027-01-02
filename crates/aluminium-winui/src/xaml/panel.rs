@@ -19,7 +19,7 @@ use super::local::OneThread;
 use super::usable::stood_for;
 use super::Result;
 use crate::bindings::*;
-use crate::kinds::states::{Limits, Said};
+use crate::kinds::states::Said;
 
 pub(crate) use patterns::{
     known_peer, tell, tell_chosen, tell_options, tell_selected, Part, INVALID_ARGUMENT,
@@ -55,11 +55,8 @@ pub(crate) trait Parts {
     fn said(&self) -> Said {
         Said::default()
     }
-    /// Assistive technology asks for `value`, which is in `range`. `false`: it
-    /// cannot be done now.
-    fn set_value(&self, _range: &Limits, _value: f64) -> bool {
-        false
-    }
+    /// Assistive technology asks for `value`, which is in the range it says.
+    fn set_value(&self, _value: f64) {}
     /// The panels in it that draw its options, and which is chosen: of a group
     /// of radio buttons.
     fn options(&self) -> Vec<UIElement> {

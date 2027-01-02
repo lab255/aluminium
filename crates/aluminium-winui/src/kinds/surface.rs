@@ -26,7 +26,7 @@ use windows_core::Interface;
 use super::outline::{drawn_radii, inner_radii, is_inside, is_within};
 use super::pointer::Pointer;
 use super::ring::{Ring, Strokes};
-use super::states::{Limits, Said, States};
+use super::states::{Said, States};
 use super::{Choice, Control, Drawn, Keys, Made, Read, Tell};
 use crate::bindings::*;
 use crate::xaml::cast::Cast;
@@ -488,22 +488,10 @@ impl Parts for Look {
         self.states.borrow().said(self.role())
     }
 
-    fn set_value(&self, range: &Limits, value: f64) -> bool {
-        let Some(pointer) = self.pointer.borrow().upgrade() else {
-            return false;
-        };
-        if range.is_asked {
+    fn set_value(&self, value: f64) {
+        if let Some(pointer) = self.pointer.borrow().upgrade() {
             pointer.adjust(value);
-            return true;
         }
-        // A drawn slider hears it as a press on its track, whose parts are
-        // what is filled, the thumb and the rest.
-        let thumb = match self.drawn.parts()[..] {
-            [_, (_, width), _] => width,
-            _ => 0.0,
-        };
-        let (width, height) = self.size.get();
-        pointer.press_at((range.place(value, width, thumb), height / 2.0))
     }
 
     /// None if they are not drawn one by one.

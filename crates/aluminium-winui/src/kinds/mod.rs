@@ -122,7 +122,6 @@ mod windows_only {
         keyboard: Usable,
         in_front: InFront,
         on_screen: OnScreen,
-        press_held: Usable,
         pointer_free: Usable,
         let_go: LetGo,
         covered: InFront,
@@ -197,7 +196,6 @@ mod windows_only {
                 keyboard: Rc::new(|| true),
                 in_front: Rc::new(|_| true),
                 on_screen: Rc::new(|_| None),
-                press_held: Rc::new(|| false),
                 pointer_free: Rc::new(|| true),
                 let_go: Rc::new(|_| ()),
                 covered: Rc::new(|_| false),
@@ -305,16 +303,6 @@ mod windows_only {
 
         pub(super) fn on_screen(&self, args: &PointerRoutedEventArgs) -> Option<(i32, i32)> {
             (self.on_screen)(args)
-        }
-
-        /// `press_held`: whether the user holds a press in the widget's window.
-        pub fn when_press_held(mut self, press_held: impl Fn() -> bool + 'static) -> Self {
-            self.press_held = Rc::new(press_held);
-            self
-        }
-
-        pub(super) fn is_press_held(&self) -> bool {
-            (self.press_held)()
         }
 
         /// `pointer_free`: whether the pointer is not an open menu's, under which

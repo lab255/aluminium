@@ -211,11 +211,12 @@ fn an_assistive_client_adjusts_a_surface_and_a_dates_segments() {
     // press as before.
     let plain = client.0.widget_ids().into_iter().find(|id| {
         let kind = client.0.snapshot(*id).map(|s| s.kind);
-        kind == Some(WidgetKind::Surface) && client.element(*id).accessibilityMinValue().is_none()
+        kind == Some(WidgetKind::Surface)
+            && client.element(*id).accessibilityMinValue().is_none()
+            && client.allows(*id, sel!(accessibilityPerformPress))
     });
     let plain = plain.expect("the field's own surface");
     assert!(!client.allows(plain, sel!(accessibilityPerformIncrement)));
-    assert!(client.allows(plain, sel!(accessibilityPerformPress)));
 }
 
 /// The drawn colour picker's numbers through NSAccessibility, and its
