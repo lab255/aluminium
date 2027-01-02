@@ -817,45 +817,13 @@ impl HeadlessUi {
         if w.kind != WidgetKind::SplitView {
             return Err(format!("{id} is a {:?}, not a split view", w.kind));
         }
-        let mut panes = w.chrome.split_panes.clone();
+        let panes = &w.chrome.split_panes;
         if divider + 1 >= panes.len() {
             return Err(format!("{id} has no divider {divider}"));
         }
-        let total = w.frame.width;
-        let offsets = split_pane_offsets_in(&panes, total);
-        let shown = split_shown_sizes(&panes, total);
-        let start = offsets[divider];
-        let wanted = (position - start).max(0.0);
-        let pane = &mut panes[divider];
-        if pane.collapsible && wanted < pane.min / 2.0 {
-            pane.collapsed = true;
-        } else {
-            pane.collapsed = false;
-            // The panes after it stay in the window: a fixed (not last)
-            // pane keeps the size it is laid out at, and the last pane,
-            // which takes the rest, keeps at least its minimum.
-            let last = panes.len() - 1;
-            let after: f32 = panes[divider + 1..]
-                .iter()
-                .enumerate()
-                .map(|(k, p)| {
-                    if p.collapsed {
-                        0.0
-                    } else if divider + 1 + k == last {
-                        p.min + SPLIT_DIVIDER_THICKNESS
-                    } else {
-                        shown[divider + 1 + k] + SPLIT_DIVIDER_THICKNESS
-                    }
-                })
-                .sum();
-            let pane = &mut panes[divider];
-            let room = (total - start - after).max(pane.min);
-            pane.size = wanted.clamp(pane.min, pane.max.min(room)).round();
-        }
-        let before = &self.widgets[&id].chrome.split_panes;
-        if *before == panes {
+        let Some(panes) = split_dragged(panes, w.frame.width, divider, position) else {
             return Ok(());
-        }
+        };
         let change = SplitChange::new(
             id,
             panes.iter().map(|p| p.size).collect(),
