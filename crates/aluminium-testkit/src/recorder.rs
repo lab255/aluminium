@@ -71,6 +71,8 @@ pub struct MirrorWidget {
     pub a11y_label: Option<String>,
     /// `Prop::AccessibilityRole`, to tell a themed drop-down.
     pub a11y_role: Option<aluminium_core::AccessibilityRole>,
+    /// `Prop::AccessibilityHidden`.
+    pub a11y_hidden: bool,
     /// `Prop::AccessibilityActions`.
     pub a11y_actions: aluminium_core::AccessibilityActions,
     /// The messages that reached a web view's pages.
@@ -374,6 +376,7 @@ impl Mirror {
                         test_id: None,
                         a11y_label: None,
                         a11y_role: None,
+                        a11y_hidden: false,
                         a11y_actions: Default::default(),
                         posted_messages: Vec::new(),
                         messages: WebMessages::default(),
@@ -1274,6 +1277,7 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
         Prop::AccessibilityIdentifier(id) => w.test_id = Some(id.clone()),
         Prop::AccessibilityLabel(label) => w.a11y_label = Some(label.clone()),
         Prop::AccessibilityRole(role) => w.a11y_role = Some(*role),
+        Prop::AccessibilityHidden(hidden) => w.a11y_hidden = *hidden,
         Prop::AccessibilityActions(actions) => w.a11y_actions = *actions,
         Prop::KeyEquivalent(shortcut) => w.key_equivalent = Some(*shortcut),
         Prop::ButtonRole(role) => w.button_role = *role,
@@ -2402,31 +2406,19 @@ impl RecordingTarget {
             })
             .collect();
         let kind = |id: &WidgetId| self.mirror.widgets[id].kind;
-        // Clickable surfaces take key equivalents (themed buttons) and,
-        // with a role, Return or Escape before any button, the topmost
-        // first (a popover's scrim), as in `HeadlessUi::press_key`.
+        // Clickable surfaces take key equivalents and roles (themed buttons)
+        // in document order with the buttons; one that is no button to a user
+        // (a popover's scrim) has Return or Escape before them all, as in
+        // `HeadlessUi::press_key`.
         let clickable_surface =
             |id: &WidgetId| kind(id) == WidgetKind::Surface && self.mirror.widgets[id].clickable;
-        let role_surfaces: Vec<WidgetId> = in_order
-            .iter()
-            .rev()
-            .copied()
-            .filter(|id| {
-                clickable_surface(id) && self.mirror.widgets[id].button_role != ButtonRole::Normal
-            })
-            .collect();
-        let equivalents: Vec<WidgetId> = in_order
+        let buttons: Vec<WidgetId> = in_order
             .iter()
             .copied()
             .filter(|id| kind(id) == WidgetKind::Button || clickable_surface(id))
             .collect();
-        let buttons: Vec<WidgetId> = in_order
-            .iter()
-            .copied()
-            .filter(|id| kind(id) == WidgetKind::Button)
-            .collect();
         let shortcut = Shortcut::new(key, modifiers);
-        let by_equivalent = equivalents
+        let by_equivalent = buttons
             .iter()
             .copied()
             .find(|id| self.mirror.widgets[id].key_equivalent == Some(shortcut));
@@ -2436,11 +2428,15 @@ impl RecordingTarget {
                 (Key::Escape, true) => ButtonRole::Cancel,
                 _ => return None,
             };
-            role_surfaces
+            let mut with_role = buttons
                 .iter()
-                .chain(&buttons)
                 .copied()
-                .find(|id| self.mirror.widgets[id].button_role == role)
+                .filter(|id| self.mirror.widgets[id].button_role == role);
+            let unseen = with_role
+                .clone()
+                .rev()
+                .find(|id| clickable_surface(id) && self.mirror.widgets[id].a11y_hidden);
+            unseen.or_else(|| with_role.next())
         };
         if let Some(hit) = by_equivalent.or_else(by_role) {
             self.event(Event::Clicked { id: hit });

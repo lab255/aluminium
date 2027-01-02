@@ -948,9 +948,10 @@ impl Shared {
 
     /// Steps 3 and 4: the button or clickable surface a key equivalent
     /// picks in `window` (in document order), and what a role picks, if
-    /// anything: a visible, enabled, clickable surface with the role
-    /// (`surface_button_roles`; the topmost, last in document order, first:
-    /// a popover's scrim), else the first visible, enabled button with it.
+    /// anything: what is no button to a user (a popover's scrim, hidden from
+    /// assistive technology), the topmost, last in document order, first; else
+    /// the first visible, enabled button or clickable surface with it
+    /// (`surface_button_roles`).
     /// Only what is in [`reach`](Self::reach) while `modal` is shown.
     fn buttons_for(
         &self,
@@ -968,19 +969,6 @@ impl Shared {
         let in_order = self.reach(window, modal);
         let st = self.state.borrow();
         let reachable = |view: &NSView| !view.isHiddenOrHasHiddenAncestor();
-        let surface = role.and_then(|role| {
-            in_order.iter().rev().find_map(|id| {
-                let entry = st.widgets.get(id)?;
-                let NativeWidget::Surface(surface) = &entry.widget else {
-                    return None;
-                };
-                (entry.button_role == role
-                    && surface.is_clickable()
-                    && surface.is_enabled()
-                    && reachable(surface))
-                .then(|| surface.clone())
-            })
-        });
         // A themed button, a clickable surface with a shortcut
         // (`surface_key_equivalents`), takes its turn in document order
         // with the native buttons.
@@ -1001,25 +989,27 @@ impl Shared {
                 _ => None,
             }
         });
-        let buttons: Vec<(Retained<NSButton>, ButtonRole)> = in_order
-            .into_iter()
-            .filter_map(|id| {
-                let entry = st.widgets.get(&id)?;
-                let NativeWidget::Button(button) = &entry.widget else {
-                    return None;
-                };
-                (button.isEnabled() && reachable(button))
-                    .then(|| (button.clone(), entry.button_role))
-            })
-            .collect();
-        drop(st);
-        let by_role = surface.map(RoleTarget::Surface).or_else(|| {
-            buttons
-                .iter()
-                .find(|(_, r)| Some(*r) == role)
-                .map(|(button, _)| RoleTarget::Button(button.clone()))
+        let with_role = in_order.iter().filter_map(|id| {
+            let entry = st.widgets.get(id)?;
+            if Some(entry.button_role) != role {
+                return None;
+            }
+            match &entry.widget {
+                NativeWidget::Button(button) if button.isEnabled() && reachable(button) => {
+                    Some((false, RoleTarget::Button(button.clone())))
+                }
+                NativeWidget::Surface(surface)
+                    if surface.is_clickable() && surface.is_enabled() && reachable(surface) =>
+                {
+                    Some((entry.a11y_hidden, RoleTarget::Surface(surface.clone())))
+                }
+                _ => None,
+            }
         });
-        (by_equivalent, by_role)
+        let (unseen, seen): (Vec<_>, Vec<_>) = with_role.partition(|(unseen, _)| *unseen);
+        let by_role = unseen.into_iter().next_back();
+        let by_role = by_role.or_else(|| seen.into_iter().next());
+        (by_equivalent, by_role.map(|(_, target)| target))
     }
 }
 

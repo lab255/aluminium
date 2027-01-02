@@ -3731,10 +3731,12 @@ fn popover_in_scroll() -> Scenario {
 
 /// A popover gives focus back to its anchor when it closes (phase 5b-7):
 /// a field with a popover of its own, dismissed with Escape from a field
-/// inside it.
+/// inside it. That Escape is not the Cancel button's of the window behind; the
+/// next one is.
 fn popover_focus_return() -> Scenario {
     Scenario::new("popover-focus-return", || {
-        window("Popover focus", || {
+        let cancels = signal(0);
+        window("Popover focus", move || {
             let handle = FocusHandle::new();
             let anchor = handle.clone();
             Column::new()
@@ -3748,6 +3750,14 @@ fn popover_focus_return() -> Scenario {
                     .anchor(&anchor)
                     .show();
                 }))
+                .child(
+                    Button::new("Cancel")
+                        .role(ButtonRole::Cancel)
+                        .on_click(move || cancels.update(|n| *n += 1)),
+                )
+                .child(
+                    Text::dynamic(move || format!("cancelled {}", cancels.get())).test_id("said"),
+                )
                 .into()
         })
     })
@@ -3756,6 +3766,9 @@ fn popover_focus_return() -> Scenario {
     .key(Key::Escape)
     .expect_absent(Locator::placeholder("Filter"))
     .expect_focused(Locator::placeholder("Query"), true)
+    .expect_text(Locator::test_id("said"), "cancelled 0")
+    .key(Key::Escape)
+    .expect_text(Locator::test_id("said"), "cancelled 1")
 }
 
 /// `AccessibilitySelected` and `AccessibilityRequired`, in the platform

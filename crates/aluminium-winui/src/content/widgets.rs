@@ -63,6 +63,8 @@ pub(super) struct Widget {
     chrome: Cell<bool>,
     named: RefCell<Named>,
     role: Cell<ButtonRole>,
+    /// `Prop::AccessibilityHidden`.
+    unseen: Cell<bool>,
     equivalent: Cell<Option<Shortcut>>,
 }
 
@@ -380,6 +382,7 @@ fn create(
         chrome: Cell::new(false),
         named: RefCell::default(),
         role: Cell::new(ButtonRole::Normal),
+        unseen: Cell::new(false),
         equivalent: Cell::new(None),
     });
     let _ = made.set(Rc::downgrade(&widget));
@@ -534,6 +537,7 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
             AutomationProperties::SetAutomationId(&object()?, &text)?
         }
         Prop::AccessibilityHidden(hidden) => {
+            widget.unseen.set(hidden);
             let view = match hidden {
                 true => AccessibilityView::Raw,
                 false => AccessibilityView::Content,
@@ -886,6 +890,7 @@ fn add_key_buttons(content: &WinUiContent, parent: NativeParent, found: &mut Vec
                 id,
                 equivalent: w.equivalent.get(),
                 role: w.role.get(),
+                unseen: w.kind == WidgetKind::Surface && w.unseen.get(),
             });
         }
         add_key_buttons(content, NativeParent::SurfaceContent(id), found);

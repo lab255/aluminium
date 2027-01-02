@@ -20,10 +20,6 @@ button-styles: step 0 expectation — ButtonStyle is a native button's; a drawn 
 control-sizes: step 0 expectation — ControlSize is a native control's; a drawn one is a surface with the size's height, so there is no size to read back (owner WS-5)
 selectable: step 0 mismatch #1.selectable — a Win32 static label cannot select its text, so Selectable stays false (Capabilities report it) (owner WS-5)
 
-# Of several Default buttons, all drawn, the last in the document has Return
-# (`role_button`); of several native ones the first.
-table-dialog-buttons: step 4 expectation — Return presses the Default button of the last row in view, where it is a drawn one (owner WS-5)
-
 visual-props: step 3 mismatch #1.opacity — the conformance runner's executable declares no Windows 8 manifest, so Win32 has no layered child windows and a surface's opacity stays 1 (Capabilities report surface_opacity false there; an app built from the templates has the manifest) (owner WS-7)
 split-view: step 0 missing-hook drag_split_divider — Win32 does not declare `split_views`, so the core composes the split view from widgets and there is no native divider to drag (owner WS-5)
 reopen: step 0 missing-hook simulate_reopen — Win32 declares `reopen` off: Windows has no Dock icon to click, and a second launch is a separate process the backend does not hand over (owner WS-5)
