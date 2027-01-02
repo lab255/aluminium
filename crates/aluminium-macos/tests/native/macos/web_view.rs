@@ -47,6 +47,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ),
     ("web_view::web_shortcuts_fallback", web_shortcuts_fallback),
     ("web_view::web_keys_order", web_keys_order),
+    ("web_view::web_keys_page_first", web_keys_page_first),
+    ("web_view::web_keys_in_haste", web_keys_in_haste),
     ("web_view::web_f6_leaves_the_page", web_f6_leaves_the_page),
     (
         "web_view::web_f6_stays_in_the_dialog",
@@ -414,6 +416,16 @@ fn open_with_role(policy: Option<Policy>, role: ButtonRole) -> Page {
 }
 
 fn open_with_app(policy: Option<Policy>, role: ButtonRole, app: App, with_input: bool) -> Page {
+    open_with_keys(policy, role, app, with_input, WebKeys::AppFirst)
+}
+
+fn open_with_keys(
+    policy: Option<Policy>,
+    role: ButtonRole,
+    app: App,
+    with_input: bool,
+    keys: WebKeys,
+) -> Page {
     let dir = pages();
     let url = signal(file_url(&dir, "a.html"));
     let action: Action = Rc::default();
@@ -426,6 +438,7 @@ fn open_with_app(policy: Option<Policy>, role: ButtonRole, app: App, with_input:
             let (s1, s2, s3, s4) = (s.clone(), s.clone(), s.clone(), s.clone());
             let mut web = WebView::new(move || url.get())
                 .handle(&h)
+                .keys(keys)
                 .on_navigated(move |u| {
                     if u.ends_with("b.html") {
                         let next = s2.on_b.borrow_mut().take();
@@ -1998,6 +2011,102 @@ fn web_keys_order() {
         p.settle(Duration::from_millis(300));
         expect_keys(&mut p, "");
         assert_eq!(saved.get(), 1, "Command+S");
+    }
+}
+
+/// A page that has its keys first has Command shortcuts too; the app gets those
+/// that the page does not use, once, and F6 in any case.
+fn web_keys_page_first() {
+    use aluminium_core::Shortcut;
+    let called = Rc::new(std::cell::Cell::new(0));
+    let n = called.clone();
+    let app = App::new().menu_bar(move || {
+        let item = |name, shortcut| {
+            let n = n.clone();
+            MenuItem::new(name, move || n.set(n.get() + 1)).shortcut(shortcut)
+        };
+        let f6 = item("F6", Shortcut::new(Key::F(6), Modifiers::NONE));
+        MenuBar::new().menu(
+            Menu::new("File")
+                .item(item("Save", Shortcut::primary('s')))
+                .item(f6),
+        )
+    });
+    // Command+X is the button's, and what one edits with.
+    let mut p = open_with_keys(None, ButtonRole::Normal, app, true, WebKeys::PageFirst);
+    p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+    p.js(
+        "(() => { window.keys = []; document.addEventListener('keydown', e => {
+            keys.push(e.key); if (window.veto) e.preventDefault(); }); return 'ok'; })()",
+    );
+    for (page_uses, apps) in [("true", 0), ("false", 1)] {
+        p.js(&format!("window.veto = {page_uses}"));
+        called.set(0);
+        send(&mut p, 's', Modifiers::PRIMARY);
+        expect_keys(&mut p, "s");
+        p.settle(Duration::from_millis(300));
+        assert_eq!(
+            called.get(),
+            apps,
+            "Command+S, the page uses it: {page_uses}"
+        );
+        called.set(0);
+        p.driver
+            .key_press(p.window, Key::F(6), Modifiers::NONE)
+            .unwrap();
+        p.settle(Duration::from_millis(300));
+        assert_eq!(called.get(), 1, "F6");
+        expect_keys(&mut p, "");
+    }
+    send(&mut p, 'x', Modifiers::NONE);
+    expect_keys(&mut p, "x");
+}
+
+/// Keys that come faster than the page answers, and that it does not use: it
+/// hears each once, and so does the app, if the key is one of its own.
+fn web_keys_in_haste() {
+    use aluminium_core::Shortcut;
+    let called = Rc::new(RefCell::new(Vec::new()));
+    let c = called.clone();
+    let app = App::new().menu_bar(move || {
+        let item = |name: &'static str, shortcut| {
+            let c = c.clone();
+            MenuItem::new(name, move || c.borrow_mut().push(name)).shortcut(shortcut)
+        };
+        MenuBar::new().menu(
+            Menu::new("File")
+                .item(item("s", Shortcut::primary('s')))
+                .item(item("F8", Shortcut::new(Key::F(8), Modifiers::NONE))),
+        )
+    });
+    let mut p = open_with_keys(None, ButtonRole::Normal, app, true, WebKeys::PageFirst);
+    hear_keys(&mut p);
+    p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+    let (none, command) = (Modifiers::NONE, Modifiers::PRIMARY);
+    let letter = Key::Character;
+    for (keys, heard, apps) in [
+        (
+            [(Key::F(8), none), (Key::F(9), none), (Key::F(8), none)],
+            "F8,F9,F8",
+            vec!["F8", "F8"],
+        ),
+        (
+            [
+                (letter('j'), command),
+                (letter('s'), command),
+                (letter('l'), command),
+            ],
+            "j,s,l",
+            vec!["s"],
+        ),
+    ] {
+        for (key, modifiers) in keys {
+            p.driver.key_press(p.window, key, modifiers).unwrap();
+        }
+        expect_keys(&mut p, heard);
+        p.settle(Duration::from_millis(500));
+        expect_keys(&mut p, "");
+        assert_eq!(std::mem::take(&mut *called.borrow_mut()), apps);
     }
 }
 

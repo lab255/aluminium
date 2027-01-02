@@ -88,7 +88,15 @@ pub(super) fn attach(shared: &Rc<Shared>, window: WindowId, gtk_window: &gtk4::A
         let Some((key, modifiers)) = translate(controller, keyval, keycode, state) else {
             return glib::Propagation::Proceed;
         };
-        if on_key(&shared, window, key, modifiers) {
+        let turn = controller
+            .current_event()
+            .map(|event| page_turn(&shared, window, key, modifiers, &event));
+        let handled = match turn {
+            Some(Turn::Pages) => false,
+            Some(Turn::Gone) => true,
+            Some(Turn::Steps) | None => on_key(&shared, window, key, modifiers),
+        };
+        if handled {
             glib::Propagation::Stop
         } else {
             glib::Propagation::Proceed
@@ -241,11 +249,107 @@ fn is_editing_key(key: Key, modifiers: Modifiers) -> bool {
     }
 }
 
+/// Whose turn a key is that comes while the page of a web view has the focus.
+enum Turn {
+    /// The page's, before the app (`Prop::WebKeys`).
+    Pages,
+    /// The window's steps.
+    Steps,
+    /// Nobody's any more: the page did not use it, but meanwhile lost the focus,
+    /// or a dialog opened or closed.
+    Gone,
+}
+
+/// Which event a key was. It is not held on to: that would keep its window and the
+/// display. Another one may get its address, but not at the same time.
+#[derive(Clone, Copy, PartialEq)]
+struct Which {
+    address: usize,
+    time: u32,
+}
+
+impl Which {
+    fn of(event: &gdk::Event) -> Self {
+        Which {
+            address: event.as_ptr() as usize,
+            time: event.time(),
+        }
+    }
+}
+
+/// A key that a page had first.
+struct PageKey {
+    event: Which,
+    page: WidgetId,
+    /// `Shared::modal_changes` as it came.
+    changes: u64,
+}
+
+/// How many of them are remembered. WebKit answers within a few events; what is
+/// older was used.
+const PAGE_KEYS_KEPT: usize = 16;
+
+thread_local! {
+    static PAGE_KEYS: std::cell::RefCell<std::collections::VecDeque<PageKey>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+/// Whose turn `event` is. A page that has its keys first gets it, but for F6, which
+/// leaves it. WebKit puts the same event into the queue once more if the page did
+/// not use it, and then it is the window's.
+fn page_turn(
+    shared: &Shared,
+    window: WindowId,
+    key: Key,
+    modifiers: Modifiers,
+    event: &gdk::Event,
+) -> Turn {
+    let event = Which::of(event);
+    let page = focus::focused_content_view(shared, window).map(|(id, _)| id);
+    let changes = shared.modal_changes.count(window);
+    let back = PAGE_KEYS.with_borrow_mut(|keys| {
+        let at = keys.iter().position(|one| one.event == event)?;
+        keys.remove(at)
+    });
+    if let Some(back) = back {
+        return match page == Some(back.page) && changes == back.changes {
+            true => Turn::Steps,
+            false => Turn::Gone,
+        };
+    }
+    let first = |id: &WidgetId| {
+        let state = shared.state.borrow();
+        state.widgets.get(id).is_some_and(|e| e.state.page_first)
+    };
+    let in_reach = |id: &WidgetId| scope(shared, window).is_none_or(|scope| scope.holds(*id));
+    let Some(page) = page.filter(first).filter(in_reach) else {
+        return Turn::Steps;
+    };
+    if leaves(key, modifiers) {
+        return Turn::Steps;
+    }
+    PAGE_KEYS.with_borrow_mut(|keys| {
+        if keys.len() == PAGE_KEYS_KEPT {
+            keys.pop_front();
+        }
+        keys.push_back(PageKey {
+            event,
+            page,
+            changes,
+        });
+    });
+    Turn::Pages
+}
+
+/// F6 and Shift+F6 lead out of a page.
+fn leaves(key: Key, modifiers: Modifiers) -> bool {
+    key == Key::F(6) && (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT
+}
+
 /// Whether a focused web or log view takes this key. A page takes typing,
 /// editing keys, Space and Return (a form field's newline or submit, a
-/// focused link's activation: WebKit does not say whether the page used
-/// it, so the page owns it); Escape, Tab and other shortcuts go on to
-/// dispatch. A log takes only what reading and copying need, so Return
+/// focused link's activation), whether it uses them or not; Escape, Tab and
+/// other shortcuts go on to dispatch. A log takes only what reading and copying need, so Return
 /// still reaches the default button.
 fn content_view_owns(kind: WidgetKind, key: Key, modifiers: Modifiers) -> bool {
     let shift_only = (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT;
@@ -575,8 +679,7 @@ pub(super) fn over_toolbar(shared: &Shared, window: WindowId) -> Option<ModalToo
 /// F6 in a web page goes where Tab goes from it, and with Shift to what is
 /// before it. Whether it did: a page that is all there is keeps the key.
 fn leaves_page(shared: &Rc<Shared>, window: WindowId, key: Key, modifiers: Modifiers) -> bool {
-    let shift_only = (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT;
-    if key != Key::F(6) || !shift_only {
+    if !leaves(key, modifiers) {
         return false;
     }
     let page = || {

@@ -6,7 +6,7 @@ use std::cell::Cell;
 
 use aluminium_core::protocol::{Key, Modifiers};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_MENU, VK_NUMPAD0, VK_NUMPAD9};
 use windows::Win32::UI::WindowsAndMessaging::{
     PostMessageW, MSG, SC_CLOSE, SC_KEYMENU, WM_KEYDOWN, WM_KEYUP, WM_SYSCOMMAND, WM_SYSKEYDOWN,
     WM_SYSKEYUP,
@@ -59,6 +59,16 @@ impl MenuKeys {
 }
 
 impl MenuKeys {
+    /// The key goes to a page that has the app's keys too. Whether it is one
+    /// pressed with Alt that would type its character there: Windows types
+    /// nothing with these. Alt and the number pad do.
+    pub(super) fn page_first(&self) -> bool {
+        let pad = i32::from(VK_NUMPAD0.0)..=i32::from(VK_NUMPAD9.0);
+        let types = |with: Modifiers| with | Modifiers::SHIFT == Modifiers::ALT | Modifiers::SHIFT;
+        matches!(self.passed.take(), Some((number, Key::Character(_), with))
+            if types(with) && !pad.contains(&number))
+    }
+
     /// The key goes to a page, from where none comes back. Whether it is for the
     /// menu bar of `hwnd`, which is told.
     pub(super) fn page_key(&self, hwnd: HWND) -> bool {

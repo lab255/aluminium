@@ -226,6 +226,7 @@ export interface Capabilities {
   readonly webNavigationDownloads: boolean;
   readonly webView: boolean;
   readonly webViewFailures: boolean;
+  readonly webViewKeys: boolean;
   readonly windowActivation: boolean;
   readonly windowAppearanceOverride: boolean;
   readonly windowAppearanceReports: boolean;

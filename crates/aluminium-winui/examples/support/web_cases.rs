@@ -96,7 +96,16 @@ fn short(url: &str) -> String {
 }
 
 fn web(handle: &WebViewHandle, address: impl Fn() -> String + 'static) -> Surface {
+    web_with(handle, address, WebKeys::AppFirst)
+}
+
+fn web_with(
+    handle: &WebViewHandle,
+    address: impl Fn() -> String + 'static,
+    keys: WebKeys,
+) -> Surface {
     let page = WebView::new(address)
+        .keys(keys)
         .handle(handle)
         .on_navigated(|url| say(format!("at {}", short(&url))))
         .on_title_changed(|title| say(format!("title {title}")))
@@ -610,6 +619,71 @@ pub fn keys() {
         d.settle();
         let clicked = d.since(at).iter().any(|s| s.starts_with("clicked"));
         check("Return is the page's", !clicked, d.since(at));
+    });
+    check("the app ends well", done.is_ok(), done);
+}
+
+fn first() -> View {
+    let address = url("edit.html");
+    let page = web_with(
+        &WebViewHandle::new(),
+        move || address.clone(),
+        WebKeys::PageFirst,
+    );
+    Column::new()
+        .padding(20.0)
+        .gap(10.0)
+        .child(plain("before"))
+        .child(page)
+        .child(plain("after").role(ButtonRole::Cancel))
+        .into()
+}
+
+/// A page that has its keys first has the app's too. F6 leaves it, and then they
+/// are the app's.
+pub fn keys_page() {
+    let window = Window::new("Content", first).size(420.0, 420.0);
+    let menus = || {
+        let new = MenuItem::new("New", || say("New"))
+            .shortcut(Shortcut::new(Key::Character('k'), Modifiers::CONTROL));
+        MenuBar::new().menu(Menu::new("File").item(new))
+    };
+    let app = App::new().menu_bar(menus).window(window);
+    let done = run(app, WinUiBackend::new(), |d| {
+        d.page_says("edit loaded", 0);
+        d.settle();
+        desk::click(d.in_page(60.0, 22.0));
+        d.settle();
+        let mut text = String::new();
+        for (held, key, heard) in [
+            (Some(VK_CONTROL), VK_K, "edit key [kKeyK]"),
+            (None, VK_ESCAPE, "edit key [EscapeEscape]"),
+            (Some(VK_MENU), VK_F, "edit key [fKeyF]"),
+            (None, VK_F10, "edit key [F10F10]"),
+            (None, VK_MENU, "edit key [AltAltLeft]"),
+        ] {
+            let at = d.mark();
+            match held {
+                Some(held) => d.key_with(key, held),
+                None => d.key(key),
+            }
+            d.page_says(heard, at);
+            std::thread::sleep(Duration::from_millis(500));
+            // An open menu would have this.
+            desk::type_text("x");
+            text.push('x');
+            d.page_says(&format!("edit has {text}"), at);
+            let said = d.since(at);
+            let app = |s: &String| s == "New" || s.starts_with("clicked");
+            check("the app does nothing", !said.iter().any(app), said);
+        }
+        d.key(VK_F6);
+        d.until("F6 leaves", || d.focused() == "after");
+        let at = d.mark();
+        d.key_with(VK_K, VK_CONTROL);
+        d.page_says("New", at);
+        d.key(VK_ESCAPE);
+        d.page_says("clicked after", at);
     });
     check("the app ends well", done.is_ok(), done);
 }

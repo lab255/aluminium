@@ -4,7 +4,7 @@
 use super::layout::{ALIGNS, ALIGN_TABLE, JUSTIFIES, JUSTIFY_TABLE};
 use super::{
     children, cursor, family, figures, focus_ring_prop, pick, positive, CURSOR, FIGURES,
-    FOCUS_RING, FONT_FAMILY, FONT_SIZE,
+    FOCUS_RING, FONT_FAMILY, FONT_SIZE, WEB_KEYS,
 };
 use crate::controls::{gated, CLEAR};
 use crate::protocol::{
@@ -212,6 +212,7 @@ pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view:
     if let Value::Int(restarts) = c.value("maxRestarts") {
         web = web.max_restarts(restarts.clamp(0, u32::MAX as i64) as u32);
     }
+    web = web.keys(pick(c, "keys", WEB_KEYS));
     web.handle(&handle)
         .on_navigated(c.emitter_with(NodeEventKind::Navigated))
         .on_title_changed(c.emitter_with(NodeEventKind::TitleChanged))
@@ -250,6 +251,14 @@ pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view:
         PropDefault::Null,
         "How many times in a row the page starts again after its process ended \
          (the platform view's default, 3, when unset).",
+    ),
+    PropSpec::choice(
+        "keys",
+        &["AppFirst", "PageFirst"],
+        "AppFirst",
+        "Who gets a key first that is pressed in the page: the app, whose \
+         shortcuts then work there, or the page (`PageFirst`), for one that is an \
+         app itself. F6 leaves the page either way. No effect on iPad.",
     ),
     PropSpec::new(
         "downloadLive",

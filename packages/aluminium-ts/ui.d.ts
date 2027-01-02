@@ -1326,6 +1326,8 @@ export interface WebViewProps extends CommonProps, LayoutProps {
   url: Dynamic<string>;
   /** How many times in a row the page starts again after its process ended (the platform view's default, 3, when unset). */
   maxRestarts?: Dynamic<number | null>;
+  /** Who gets a key first that is pressed in the page: the app, whose shortcuts then work there, or the page (`PageFirst`), for one that is an app itself. F6 leaves the page either way. No effect on iPad. Default: `'appFirst'`. */
+  keys?: Dynamic<'appFirst' | 'pageFirst'>;
   /** Download policy. */
   downloadLive?: Dynamic<number | null>;
   /** Download policy. */

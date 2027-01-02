@@ -243,6 +243,7 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.window_placement = true;
     capabilities.alert_suppression = true;
     capabilities.web_view_failures = true;
+    capabilities.web_view_keys = true;
     capabilities.web_downloads = objc2::available!(macos = 11.3);
     capabilities.web_navigation_downloads = capabilities.web_downloads;
     capabilities.standard_menu_bar = true;
