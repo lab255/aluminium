@@ -11,7 +11,7 @@ pub(crate) mod shell;
 pub(crate) mod views;
 
 use super::{Composite, PropDefault, PropSpec, PropType};
-use crate::protocol::{ControlSize, CursorKind, Figures, FocusRingVisibility, FontFamily};
+use crate::protocol::{ControlSize, CursorKind, Figures, FocusRingVisibility, FontFamily, WebKeys};
 use crate::theme::Length;
 use crate::view::View;
 
@@ -57,6 +57,12 @@ pub(crate) const FOCUS_RING: &[(&str, FocusRingVisibility)] = &[
     ("Platform", FocusRingVisibility::Platform),
     ("Shown", FocusRingVisibility::Shown),
     ("Hidden", FocusRingVisibility::Hidden),
+];
+
+/// `keys` of a web view.
+pub(crate) const WEB_KEYS: &[(&str, WebKeys)] = &[
+    ("AppFirst", WebKeys::AppFirst),
+    ("PageFirst", WebKeys::PageFirst),
 ];
 
 /// The spec of `focusRing`; `doc` says what the ring is round.

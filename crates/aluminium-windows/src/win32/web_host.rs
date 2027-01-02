@@ -456,6 +456,9 @@ fn key(shared: &Rc<Win32Content>, id: WidgetId, args: ICoreWebView2AcceleratorKe
         st.ok().and_then(|st| Some(st.widgets.get(&id.0)?.window))
     };
     if let (Ok(()), Some((key, modifiers)), Some(window)) = (read, pressed, window) {
+        if web_view::is_pages(&**shared, id, key, modifiers) {
+            return;
+        }
         let leaves =
             next_part(key, modifiers).is_some_and(|back| beside(shared, id, back).is_some());
         if (shared.shell).page_key(window, id, (key, modifiers), leaves) {

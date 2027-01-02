@@ -42,6 +42,8 @@ pub struct WidgetChrome {
     pub tab_key: crate::protocol::TextTabKey,
     /// `Prop::MaxRestarts`; `None` until sent (then the default).
     pub max_restarts: Option<u32>,
+    /// Who gets the page's keys first (`Prop::WebKeys`).
+    pub web_keys: crate::protocol::WebKeys,
     /// A web view shows no page: its process ended more often than it may
     /// start again.
     pub page_lost: bool,
@@ -261,6 +263,10 @@ pub(super) fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         Prop::Modal(modal) => {
             expect_kind(w, "Modal", &[WidgetKind::Surface]);
             w.chrome.modal = modal;
+        }
+        Prop::WebKeys(keys) => {
+            expect_kind(w, "WebKeys", &[WidgetKind::WebView]);
+            w.chrome.web_keys = keys;
         }
         Prop::FocusRing(ring) => {
             expect_kind(w, "FocusRing", &[WidgetKind::Surface]);

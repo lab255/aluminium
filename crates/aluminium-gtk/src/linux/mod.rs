@@ -368,6 +368,8 @@ pub(crate) struct WidgetState {
     disabled: bool,
     /// Text areas: what Tab does (`Prop::TextTabKey`).
     tab_key: aluminium_core::protocol::TextTabKey,
+    /// Web views: the page has its keys before the app (`Prop::WebKeys`).
+    page_first: bool,
     /// Surfaces: an in-window modal (`Prop::Modal`).
     modal: bool,
     /// Surfaces: whether they have a focus ring (`Prop::FocusRing`).
@@ -531,6 +533,7 @@ pub(crate) fn capabilities() -> Capabilities {
     // `WebViewLoadFailed` from `load-failed`, restarts after
     // `web-process-terminated`, `ReloadWebView` (`web_view.rs`).
     caps.web_view_failures = web_view::AVAILABLE;
+    caps.web_view_keys = web_view::AVAILABLE;
     // `SetStandardMenuBar` (`menu::set_standard`): Ctrl-Q and Ctrl-W.
     caps.standard_menu_bar = true;
     // `Prop::Step` on a `GtkScale` (`native::ScaleSteps`).

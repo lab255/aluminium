@@ -87,6 +87,7 @@ export const schema = {
     "web_navigation_downloads",
     "web_view",
     "web_view_failures",
+    "web_view_keys",
     "window_activation",
     "window_appearance_override",
     "window_appearance_reports",
@@ -5763,6 +5764,21 @@ export const schema = {
         },
         {
           "bound": false,
+          "default": "AppFirst",
+          "doc": "Who gets a key first that is pressed in the page: the app, whose shortcuts then work there, or the page (`PageFirst`), for one that is an app itself. F6 leaves the page either way. No effect on iPad.",
+          "fields": [],
+          "name": "keys",
+          "names": [
+            "AppFirst",
+            "PageFirst"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
           "default": null,
           "doc": "Download policy.",
           "fields": [],
@@ -7522,6 +7538,9 @@ export const schema = {
       },
       {
         "FocusRing": "Platform"
+      },
+      {
+        "WebKeys": "AppFirst"
       }
     ],
     "style": {
@@ -7959,9 +7978,10 @@ export const schema = {
     "TextTabKey",
     "ModalToolbar",
     "AccessibilityActions",
-    "FocusRing"
+    "FocusRing",
+    "WebKeys"
   ],
-  "protocolVersion": 35,
+  "protocolVersion": 36,
   "registry": {
     "AccessibilityAction": {
       "ENUM": {
@@ -12229,6 +12249,13 @@ export const schema = {
             }
           }
         },
+        "88": {
+          "WebKeys": {
+            "NEWTYPE": {
+              "TYPENAME": "WebKeys"
+            }
+          }
+        },
         "9": {
           "Wrap": {
             "NEWTYPE": "BOOL"
@@ -13219,6 +13246,19 @@ export const schema = {
         },
         "3": {
           "Cancelled": "UNIT"
+        }
+      }
+    },
+    "WebKeys": {
+      "ENUM": {
+        "0": {
+          "AppFirst": "UNIT"
+        },
+        "1": {
+          "PageFirst": "UNIT"
+        },
+        "2": {
+          "Unknown": "UNIT"
         }
       }
     },

@@ -132,6 +132,7 @@ pub(crate) fn with_widgets(
     c.log_view = true;
     // `WebViewLoadFailed`, `MaxRestarts` and `ReloadWebView` (`web_view.rs`).
     c.web_view_failures = web_view;
+    c.web_view_keys = web_view;
     // `Prop::Step` on a trackbar (`procs::stepped_slider`).
     c.slider_step = true;
     // Phase 5d-1: SF Symbol names drawn from the core's icon paths

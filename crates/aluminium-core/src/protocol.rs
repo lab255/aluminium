@@ -1405,6 +1405,9 @@ pub struct Capabilities {
     /// and reports `Event::AccessibilityAction`. Without it a drawn list's
     /// rows are neither selected nor pressed that way.
     pub accessibility_actions: bool,
+    /// Gives a web view's page its keys as `Prop::WebKeys` says. Without it
+    /// the core does not send it, and the platform decides.
+    pub web_view_keys: bool,
     /// Shows `WidgetKind::CellGrid` and honours its props, mutations and
     /// events. Without it the core shows read-only text, one label per
     /// line.
@@ -1498,6 +1501,8 @@ impl Capabilities {
 /// ([`Event::RowPressed`]).
 ///
 /// Added in wave 7 (wire 35): `Surface` takes `FocusRing`.
+///
+/// Added in wave 7 (wire 36): `WebView` takes `WebKeys`.
 ///
 /// Backends must ignore props that don't apply to a widget's kind.
 #[derive(Clone, PartialEq, Debug)]
@@ -1790,6 +1795,45 @@ pub enum Prop {
     /// never sent. Only `Surface` takes it. Of a list it is also the ring of
     /// the row that shows the list's focus. Added in version 35.
     FocusRing(FocusRingVisibility),
+    /// Who gets a key first that is pressed in a web view's page
+    /// ([`WebKeys`]); `AppFirst` when never sent. Only `WebView` takes it.
+    /// Needs `Capabilities::web_view_keys`. Added in version 36.
+    WebKeys(WebKeys),
+}
+
+/// Who gets a key first that is pressed while the page of a web view has the
+/// keyboard focus ([`Prop::WebKeys`], [`WebView::keys`](crate::view::WebView::keys)).
+///
+/// It is about keys that both could use. What one types, and the keys that edit
+/// text, are the page's either way. F6 and Shift+F6 are the app's either way: they
+/// leave the page, which could not be left by the keyboard without them.
+///
+/// More may be added, so the wire leaves room: a value this build does not
+/// know reads as `AppFirst`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum WebKeys {
+    /// The app: a shortcut of its menus, buttons and toolbar works in the page
+    /// too, and the page does not hear of that key. The default.
+    #[default]
+    AppFirst,
+    /// The page, for one that is an app itself, such as an editor. What becomes
+    /// of an app's shortcut that the page does not use differs by platform:
+    /// see [`WebView::keys`](crate::view::WebView::keys).
+    PageFirst,
+    /// A value from a newer peer that this build does not know. Never
+    /// sent; read as `AppFirst`. Stays last: new variants go before it.
+    #[doc(hidden)]
+    #[cfg_attr(feature = "wire", serde(other))]
+    Unknown,
+}
+
+impl WebKeys {
+    /// Whether the page is asked before the app.
+    pub fn page_first(self) -> bool {
+        self == Self::PageFirst
+    }
 }
 
 /// Whether a surface that can have the keyboard focus has a focus ring

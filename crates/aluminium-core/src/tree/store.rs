@@ -325,7 +325,7 @@ pub(crate) fn prop_default(prop: &Prop) -> Option<Prop> {
 /// value. A view that no longer gives one of these keeps its widget; for any
 /// other it gets a new one.
 #[doc(hidden)]
-pub fn prop_defaults() -> [Prop; 11] {
+pub fn prop_defaults() -> [Prop; 12] {
     [
         Prop::Tooltip(String::new()),
         Prop::AccessibilityLabel(String::new()),
@@ -338,6 +338,7 @@ pub fn prop_defaults() -> [Prop; 11] {
         Prop::ContextMenu(false),
         Prop::TextTabKey(Default::default()),
         Prop::FocusRing(Default::default()),
+        Prop::WebKeys(Default::default()),
     ]
 }
 
@@ -695,7 +696,8 @@ fn shown_line_height(
 /// `prop` as a backend with `caps` receives it: a numeric weight becomes
 /// `Bold` without `font_weights`, and a line height is dropped without
 /// `line_height`, as an accessible range is without `accessibility_range` and
-/// accessible actions are without `accessibility_actions`.
+/// accessible actions are without `accessibility_actions` and a page's keys
+/// without `web_view_keys`.
 /// An ops client sends them whatever the backend, and its ops may run
 /// before the backend declares its capabilities, so this is applied as each
 /// batch's mutations leave the tree.
@@ -704,6 +706,7 @@ fn lower_prop(caps: &crate::protocol::Capabilities, prop: Prop) -> Option<Prop> 
         Prop::FontWeight(weight) if !caps.font_weights => Some(Prop::Bold(weight.is_bold())),
         Prop::LineHeight(_) if !caps.line_height => None,
         Prop::MaxRestarts(_) if !caps.web_view_failures => None,
+        Prop::WebKeys(_) if !caps.web_view_keys => None,
         Prop::AccessibilityRange(_) if !caps.accessibility_range => None,
         Prop::AccessibilityActions(_) if !caps.accessibility_actions => None,
         prop => Some(prop),

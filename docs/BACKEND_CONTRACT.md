@@ -234,6 +234,7 @@ debug; ignore in release).
 | `Selected`      | Select, RadioGroup                  | Must not fire `SelectionChanged`; see the select rules below. |
 | `Step`          | NumberInput, Slider                 | NumberInput: arrow-click increment; `1.0` when never applied. Slider: see the slider rules below; `0.0` (every value) when never applied. Must not fire `ValueChanged`. |
 | `MaxRestarts`   | WebView                             | How often in a row a page whose process ended is loaded again; `3` when never applied. See [Web views](#web-views). |
+| `WebKeys`       | WebView                             | Who gets a key first that is pressed in the page (`WebKeys`): `AppFirst` (also when never applied, and for a value the backend does not know) or `PageFirst`. Takes effect from the next key, and the page stays. Needs `web_view_keys`. See [Web views](#web-views). |
 | `ScrollBars`    | Scroll, TextArea                    | `Auto` (the platform's; Fluent's overlay bars on Windows), `Overlay` or `Classic` (a bar in a gutter of its own); `Auto` when never applied, and for a value the backend does not know. A backend that cannot draw both may treat every value as `Auto`. A measurer reports the gutter per value (`TextMeasurer::scrollbar_inset_for`). Win32 decides a text area's at creation. |
 | `TextTabKey`    | TextArea                            | What Tab does: `MovesFocus` (also when never applied, and for a value the backend does not know) or `InsertsTab`. The rule is `TextTabKey::press`; see [Focus and keyboard](#focus-and-keyboard). |
 | `FocusRing`     | Surface                             | Whether it has a focus ring (`FocusRingVisibility`): `Platform` (also when never applied, and for a value the backend does not know), `Shown` or `Hidden`. See [Focus and keyboard](#focus-and-keyboard). |
@@ -2911,6 +2912,18 @@ Without it, the core shows the URL as a label.
     Command shortcuts that do not edit come before the page there. The page
     gets all else first, Escape, Return and Control shortcuts too, and if it
     does not cancel the key or use it in a field, steps 3 and 4 follow.
+  * The rules so far are `WebKeys::AppFirst`. With `Prop::WebKeys` as
+    `PageFirst` the page has every key before the app, but for F6, which leaves
+    it by the rule above; an app's shortcut with F6 still comes first. What a
+    page leaves unused goes on to steps 3 and 4, once, where the engine gives it
+    back: on macOS, and on GTK, where the same event comes again. It is nobody's
+    if the page has lost the focus by then, or a modal surface has come or gone.
+    WebView2 gives back none of the app's keys, so on Windows its shortcuts,
+    button roles and the letters of the menu bar do nothing while such a page has
+    the focus. F10 alone reaches the menu bar of a Win32 window if the page leaves
+    it unused, as the browser's own window passes it on; in a WinUI window it
+    does not.
+    The system's own keys (Alt+F4) are not the app's and not meant here.
 * Failures, `MaxRestarts` and `ReloadWebView` require `web_view_failures`.
   Without it the core sends neither, and `WebViewHandle::reload` returns
   `false`.
@@ -3536,6 +3549,7 @@ Aluminium sends; what is spoken, and when, is up to the screen reader.
 | `web_navigation_downloads` | Convert a navigation to a download. |
 | `web_download_export` | Present a platform export flow for a download. |
 | `web_view_failures` | `WebViewLoadFailed`, `Prop::MaxRestarts`, `ReloadWebView`. |
+| `web_view_keys` | `Prop::WebKeys`. Off on iPad, where the core warns once and sends nothing. |
 | `standard_menu_bar` | `SetStandardMenuBar`. |
 | `slider_step` | `Prop::Step` on a `Slider`. |
 | `status_item_popover` | A window placed at `WindowPlacement::StatusItem` is shown as the item's popover panel ([Status item popovers](#status-item-popovers)). Without it, a small ordinary window near the item. |
@@ -3605,7 +3619,8 @@ Version 31 (WS-7M) adds `Event::WebDownloadsMissed`.
 Version 32 adds the capability `native_controls_preferred`.
 Version 33 (ROW-1) adds `Prop::AccessibilityActions` and
 `Event::AccessibilityAction`, and version 34 (ROW-2) `Event::RowPressed`.
-Version 35 adds `Prop::FocusRing`.
+Version 35 adds `Prop::FocusRing`, and version 36 `Prop::WebKeys` and the
+capability `web_view_keys`.
 A message with any other version is refused
 with a version error.
 

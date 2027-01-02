@@ -813,6 +813,9 @@ hears its `on_activate`.
 Version 35 adds the prop `FocusRing` of a `Surface`: whether it has a focus ring
 (`Platform`, `Shown`, `Hidden`). The kinds `Surface`, `List` and `Sidebar` take it
 as `focusRing`.
+Version 36 adds the prop `WebKeys` of a `WebView`, which the kind takes as `keys`: who
+gets a key first that is pressed in the page (`AppFirst`, `PageFirst`). It needs the
+new capability `web_view_keys`, which iPad does not have.
 
 ## Dev mode
 

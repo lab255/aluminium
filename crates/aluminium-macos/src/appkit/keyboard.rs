@@ -426,10 +426,12 @@ impl Shared {
         // Standard editing shortcuts belong to the page too. Running the
         // shell's Edit role here would send e.g. undo: before keydown,
         // bypassing an editor that keeps its own history. Other Command
-        // shortcuts declared by the app keep their normal priority.
+        // shortcuts declared by the app come before the page, unless the app
+        // gives it those too (`Prop::WebKeys`).
         let edit = editing_action(key, modifiers);
-        if !is_command_key(event) || edit.is_some() {
-            let web = self.web_view_responder(window).filter(|&id| inside(id));
+        let web = self.web_view_responder(window).filter(|&id| inside(id));
+        let pages = !is_command_key(event) || edit.is_some() || resend.is_some();
+        if pages || web.is_some_and(|id| self.is_page_first(id)) {
             if let Some(original) = resend {
                 // A key may itself open or close a dialog through a page
                 // message. It cannot also answer the newly exposed UI.
@@ -876,6 +878,13 @@ impl Shared {
         } else {
             window.selectKeyViewPrecedingView(&beside);
         }
+    }
+
+    /// Whether the page of `id` has its keys before the app.
+    fn is_page_first(&self, id: WidgetId) -> bool {
+        let st = self.state.borrow();
+        let widget = st.widgets.get(&id).map(|entry| &entry.widget);
+        matches!(widget, Some(NativeWidget::WebView(web)) if web.page_first)
     }
 
     /// The view of `id`, if it is a web view.

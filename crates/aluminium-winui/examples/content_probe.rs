@@ -222,6 +222,7 @@ mod probe {
             "web-fails" => web_cases::fails(),
             "web-place" => web_cases::place(),
             "web-keys" => web_cases::keys(),
+            "web-keys-page" => web_cases::keys_page(),
             "web-f6" => web_cases::f6(),
             "web-f6-alone" => web_cases::f6_alone(),
             "web-f6-dialog" => web_cases::f6_dialog(),
