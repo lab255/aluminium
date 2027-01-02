@@ -53,13 +53,13 @@ pub struct GtkTestDriver {
 impl GtkTestDriver {
     /// Boot `app` with the Pango measurer, as a real run does.
     pub fn new(app: App) -> Result<Self, AluError> {
-        Self::build(UiCore::new(app), None)
+        Self::build(UiCore::new(app), None, true)
     }
 
     /// Boot a core that has what an ops client made before the start, as the
     /// bindings do.
     pub fn from_core(core: UiCore) -> Result<Self, AluError> {
-        Self::build(core, None)
+        Self::build(core, None, true)
     }
 
     /// Boot `app` with the core measuring text through `measurer` instead
@@ -70,14 +70,34 @@ impl GtkTestDriver {
         app: App,
         measurer: impl TextMeasurer + 'static,
     ) -> Result<Self, AluError> {
-        Self::build(UiCore::new(app), Some(Rc::new(measurer)))
+        Self::build(UiCore::new(app), Some(Rc::new(measurer)), false)
     }
 
-    fn build(core: UiCore, measurer: Option<Rc<dyn TextMeasurer>>) -> Result<Self, AluError> {
+    /// Like [`with_measurer`](Self::with_measurer), with the metrics that GTK
+    /// gives an app: the sizes of its controls, its colours and the idioms of
+    /// GNOME. Only the width of a text is `measurer`'s.
+    pub fn with_platform_metrics(
+        app: App,
+        measurer: impl TextMeasurer + 'static,
+    ) -> Result<Self, AluError> {
+        Self::build(UiCore::new(app), Some(Rc::new(measurer)), true)
+    }
+
+    fn build(
+        core: UiCore,
+        measurer: Option<Rc<dyn TextMeasurer>>,
+        platform_metrics: bool,
+    ) -> Result<Self, AluError> {
         gtk4::init().map_err(|e| AluError::Backend(format!("GTK could not start: {e}")))?;
         super::adw::init().map_err(AluError::Backend)?;
         test_im::install();
-        let shared = Shared::new(core, None, measurer, Rc::new(FrameCheck::default()));
+        let shared = Shared::new(
+            core,
+            None,
+            measurer,
+            platform_metrics,
+            Rc::new(FrameCheck::default()),
+        );
         shared.event_log.replace(Some(Vec::new()));
         // Clipboard writes and opened URLs never leave the process.
         shared.services.borrow_mut().stub = Some(super::services::Stub::default());
@@ -958,7 +978,7 @@ impl BackendTestDriver for GtkTestDriver {
         // disabled, though it takes no input (see `try_perform`).
         snapshot.enabled = root.get_sensitive();
         snapshot.hidden = hidden_in_window(&root);
-        // With the core's default metrics (a substituted measurer) nothing
+        // With the core's default metrics (`with_measurer`) nothing
         // is laid out by GTK's edges, so they say nothing about the layout.
         if self.shared.metrics.are_measured() {
             snapshot.alignment_rect = super::edges::visible_rect(&entry.native, frame);

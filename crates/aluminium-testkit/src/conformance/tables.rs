@@ -39,8 +39,9 @@ fn machines(items: impl Fn() -> Vec<u32> + 'static) -> Table<u32, u32> {
         .row_test_id(|i: &u32| key(*i))
 }
 
+/// As tall as ten rows of GNOME, whose rows are the tallest.
 fn window(title: &str, content: impl Fn() -> View + 'static) -> App {
-    App::new().window(Window::new(title, content).size(420.0, 400.0))
+    App::new().window(Window::new(title, content).size(420.0, 540.0))
 }
 
 fn keys(range: std::ops::Range<u32>) -> Vec<String> {

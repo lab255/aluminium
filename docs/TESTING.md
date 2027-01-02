@@ -398,6 +398,11 @@ it as a user does, through the widget that has the control's role:
 
 The same scenarios, steps and expectations run both ways.
 
+**GTK.** `native` on Linux runs on the metrics that GTK gives an app, so the core
+knows that it is on GNOME and a scenario that differs by platform expects what
+is right there. Text has the headless measurer's width, as on Win32.
+`ALUMINIUM_GTK_ADWAITA=0` runs the same without libadwaita.
+
 **WinUI.** The optional WinUI content runs the same scenarios, on Windows
 beside Win32, as a platform of its own, `winui`:
 `ALUMINIUM_CONFORMANCE=winui` in a build with the feature `winui` of
