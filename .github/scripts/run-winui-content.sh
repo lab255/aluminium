@@ -20,7 +20,7 @@ source=${CONTENT_SOURCE:-crates/aluminium-winui/examples/content_probe.rs}
 timeout_s=${CASE_TIMEOUT:-120}
 
 arms=$(sed -n '/match case\.as_str() {/,/^ *_ => /p' "$source" | grep -E '=>' | grep -vE '^ *_ =>')
-cases=$(sed -nE 's/^ *"([a-z-]+)" =>.*/\1/p' <<<"$arms")
+cases=$(sed -nE 's/^ *"([a-z0-9-]+)" =>.*/\1/p' <<<"$arms")
 if [[ -z $cases || $(wc -l <<<"$cases") -ne $(wc -l <<<"$arms") ]]; then
   echo "::error::cannot read the cases of $source"
   exit 2
