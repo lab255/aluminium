@@ -1705,7 +1705,10 @@ fn shortcut_in_text_area() -> Scenario {
 /// `Modal`: while an app-drawn dialog (`show_modal_overlay`) is shown,
 /// Return presses the dialog's default button, not the window's, Escape its
 /// cancel button, and a key equivalent behind it does nothing. Once it
-/// closes, Return is the window's again.
+/// closes, the focus is back where it was, and Return is the window's again:
+/// where a focused button has Return (Windows), that button's, and the window's
+/// default button's with the focus in a field; elsewhere the default button's
+/// with either.
 fn modal_dialog() -> Scenario {
     use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
     let log = || Locator::test_id("log");
@@ -1758,6 +1761,7 @@ fn modal_dialog() -> Scenario {
                     });
                     *open.borrow_mut() = Some(dialog);
                 }))
+                .child(TextInput::new().test_id("field"))
                 .into()
         })
     })
@@ -1768,18 +1772,28 @@ fn modal_dialog() -> Scenario {
     // The default button's, or the first one's, which has the focus there.
     // The other one is not pressed.
     .expect_text_by_return_key(log(), "pressed D", "pressed X")
+    .focus("Open dialog")
     .click("Open dialog")
     .expect_shown("Dialog Cancel")
     .key(Key::Escape)
     .expect_text_by_return_key(log(), "pressed DX", "pressed XX")
+    .expect("Open dialog", Expect::Focused(true))
+    // The default button, or the one with the focus: the dialog is open again,
+    // for Escape to close.
     .key(Key::Enter)
-    .expect_text_by_return_key(log(), "pressed DXW", "pressed XXW")
+    .expect_text_by_return_key(log(), "pressed DXW", "pressed XX")
+    .key(Key::Escape)
+    .expect_text_by_return_key(log(), "pressed DXW", "pressed XXX")
+    .expect_absent("Dialog Cancel")
+    .focus(Locator::test_id("field"))
+    .key(Key::Enter)
+    .expect_text_by_return_key(log(), "pressed DXWW", "pressed XXXW")
     // With the focus on a button that is not the default one the two rules
     // differ on every platform.
     .click("Open dialog")
     .focus("Dialog Cancel")
     .key(Key::Enter)
-    .expect_text_by_return_key(log(), "pressed DXWD", "pressed XXWX")
+    .expect_text_by_return_key(log(), "pressed DXWWD", "pressed XXXWX")
 }
 
 /// One key, one owner: Return submits a field, or is heard by a surface, and
