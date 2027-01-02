@@ -1724,7 +1724,8 @@ bar that touches the line has three points less. Tab reaches the divider. Left a
 Right move it by 10 points, with Shift by 1, Home and End as far as it goes, and
 Return or Space collapses a collapsible pane and shows it again. Escape takes a drag
 back. A screen reader reads the pane's width and can set it. The divider of a
-collapsed pane stays at the edge, and the user can drag the pane out there.
+collapsed pane stays at the edge, over the next pane, five points wide so that its focus
+ring is whole, and the user can drag the pane out there.
 `Pane::label("Sidebar")` names it "Resize Sidebar", and `.strings(..)` has the words
 in the app's language.
 

@@ -19,6 +19,15 @@ use std::rc::Rc;
 const WIDTH: f32 = 7.0;
 const BESIDE: f32 = (WIDTH - SPLIT_DIVIDER_THICKNESS) / 2.0;
 
+/// How wide it is where a pane is collapsed: the least that has room for a whole
+/// focus ring, which lies inside it, two points on each side and one between them.
+/// The dividers that meet there are side by side, as one over another would cut the
+/// other's ring and take its presses. Beside a shown pane the first of them has the
+/// line in its middle, which some systems paint over a ring, and the next one begins
+/// `AFTER_LINE` after the line.
+const AT_EDGE: f32 = 5.0;
+const AFTER_LINE: f32 = (AT_EDGE - SPLIT_DIVIDER_THICKNESS) / 2.0;
+
 /// How far an arrow key moves a divider, and with Shift.
 const STEP: f32 = 10.0;
 const SMALL_STEP: f32 = 1.0;
@@ -86,21 +95,35 @@ impl Composed {
             None => strings.resize.clone(),
         };
         let mut between = handle.surface(0, &name);
-        let style = &mut between.el_mut().style;
-        style.absolute = Some([Some(-BESIDE), Some(0.0), None, Some(0.0)]);
+        let el: &mut Element = between.el_mut();
+        el.style.absolute = Some([Some(-BESIDE), Some(0.0), None, Some(0.0)]);
+        let state = self.state;
+        el.interaction.restyle = Some(Rc::new(move |style| {
+            // It makes room for the divider of the collapsed pane there.
+            let meets = state.with(|state| state.get(pane + 1).is_some_and(|next| next.collapsed));
+            let (left, width) = match meets {
+                true => (-AFTER_LINE, AT_EDGE),
+                false => (-BESIDE, WIDTH),
+            };
+            style.absolute = Some([Some(left), Some(0.0), None, Some(0.0)]);
+            style.width = Dim::Px(width);
+        }));
         let mut row = Row::new().child(Divider::new().hidden(line)).child(between);
         row.el_mut().style.align_self = Some(Align::Stretch);
 
         let mut edge = handle.surface(1, &name);
         let el: &mut Element = edge.el_mut();
-        el.style.absolute = Some([Some(-BESIDE), Some(0.0), None, Some(0.0)]);
+        el.style.absolute = Some([Some(0.0), Some(0.0), None, Some(0.0)]);
+        el.style.width = Dim::Px(AT_EDGE);
         el.interaction.restyle = Some(Rc::new(move |style| {
-            let total = handle.split.total.get();
-            let at = split_pane_offsets_in(&handle.split.panes(), total)[pane];
-            // Beside a shown pane's line that one's own divider has the left side.
-            let beside = if at > 0.0 { 0.0 } else { BESIDE };
-            style.absolute = Some([Some(at - beside), Some(0.0), None, Some(0.0)]);
-            style.width = Dim::Px(if at > 0.0 { BESIDE } else { WIDTH });
+            let panes = handle.split.panes();
+            let at = split_pane_offsets_in(&panes, handle.split.total.get())[pane];
+            // After those of the collapsed panes before it.
+            let before = panes[..pane].iter().rev().take_while(|pane| pane.collapsed);
+            let before = before.count();
+            let line = if before < pane { AFTER_LINE } else { 0.0 };
+            let left = at + line + before as f32 * AT_EDGE;
+            style.absolute = Some([Some(left), Some(0.0), None, Some(0.0)]);
         }));
         (row.into(), edge.into())
     }

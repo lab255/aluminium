@@ -162,7 +162,7 @@ fn a_drag_collapses_the_pane_and_drags_it_out_again() {
     assert!(told.take().last().unwrap().1);
     // The divider stays at the edge, without its line, over the content.
     let edge = ui.absolute_frame(divider(&ui).unwrap());
-    assert_eq!((edge.x, edge.width), (-3.0, 7.0));
+    assert_eq!((edge.x, edge.width), (0.0, 5.0));
     let lines = ui.widgets.iter();
     let mut lines = lines.filter(|(id, w)| w.kind == WidgetKind::Divider && !ui.is_hidden(**id));
     assert!(lines.next().is_none());
@@ -474,7 +474,7 @@ fn three_panes_have_two_dividers() {
     let content = || {
         let pane = |name: &str| Pane::new(Text::new(name)).limits(100.0, 500.0);
         SplitView::new()
-            .pane(pane("first").size(200.0))
+            .pane(pane("first").size(200.0).collapsible())
             .pane(pane("second").size(200.0).collapsible())
             .pane(pane("third"))
             .test_id("split")
@@ -499,14 +499,25 @@ fn three_panes_have_two_dividers() {
     drag(&mut ui, 200.0, 250.0);
     drag(&mut ui, 451.0, 551.0);
     drag(&mut ui, 551.0, 260.0);
-    // The middle pane is collapsed: one line, and on its right side what brings
-    // the pane back.
-    assert_eq!(at(&ui, first), (247.0, 7.0));
-    assert_eq!(at(&ui, second), (251.0, 3.0));
+    // The middle pane is collapsed: one line in the middle of its divider, and to
+    // the right of that what brings the pane back. Neither lies over the other, whose focus ring it would cut.
+    assert_eq!(at(&ui, first), (248.0, 5.0));
+    assert_eq!(at(&ui, second), (253.0, 5.0));
     drag(&mut ui, 250.0, 200.0);
+    assert_eq!(at(&ui, first), (198.0, 5.0));
+    drag(&mut ui, 205.0, 405.0);
     assert_eq!(at(&ui, first), (197.0, 7.0));
-    drag(&mut ui, 202.0, 402.0);
     assert_eq!(at(&ui, second), (398.0, 7.0));
+    // Both are: one beside the other at the edge, and each brings its own pane back.
+    drag(&mut ui, 401.0, 210.0);
+    drag(&mut ui, 199.0, 10.0);
+    assert_eq!(at(&ui, first), (0.0, 5.0));
+    assert_eq!(at(&ui, second), (5.0, 5.0));
+    drag(&mut ui, 7.0, 157.0);
+    assert_eq!(at(&ui, first), (0.0, 5.0));
+    assert!(at(&ui, second).0 > 100.0);
+    drag(&mut ui, 2.0, 152.0);
+    assert!(at(&ui, first).0 > 100.0);
 }
 
 #[test]
