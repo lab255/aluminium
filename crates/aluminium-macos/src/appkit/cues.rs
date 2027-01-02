@@ -34,12 +34,26 @@ pub(super) struct Cues {
     keyed: Cell<bool>,
     /// The focused surface used the key that is being handled for itself.
     used: Cell<bool>,
+    /// The key that went down last here.
+    down: Cell<Option<Down>>,
+}
+
+/// A key from its first key-down on. Once it has closed something, its repeats
+/// do not count either: what has the focus then gets them by accident.
+#[derive(Clone, Copy)]
+struct Down {
+    key: u16,
+    /// What the core had closed when it went down, or `None` if that was not
+    /// here: in an alert, a menu or another window, which closed by it.
+    before: Option<u64>,
 }
 
 /// A key, as it was pressed.
 pub(super) struct KeyPress {
     focus: Option<Retained<NSResponder>>,
     surfaces: SurfaceCounts,
+    /// [`Down::before`].
+    before: Option<u64>,
     escape: bool,
     tab: bool,
 }
@@ -63,11 +77,21 @@ pub(super) fn begin(shared: &Shared, window: &AluWindow, event: &NSEvent) -> Opt
         NSEventType::KeyDown => {
             cues.keyed.set(true);
             cues.used.set(false);
+            let (key, surfaces) = (event.keyCode(), shared.core.surface_counts());
+            let down = match (event.isARepeat(), cues.down.get()) {
+                (true, Some(down)) if down.key == key => down,
+                (repeat, _) => Down {
+                    key,
+                    before: (!repeat).then_some(surfaces.closed),
+                },
+            };
+            cues.down.set(Some(down));
             Some(KeyPress {
                 focus: window.firstResponder(),
-                surfaces: shared.core.surface_counts(),
-                escape: event.keyCode() == ESCAPE,
-                tab: event.keyCode() == TAB,
+                surfaces,
+                before: down.before,
+                escape: key == ESCAPE,
+                tab: key == TAB,
             })
         }
         _ => None,
@@ -76,8 +100,7 @@ pub(super) fn begin(shared: &Shared, window: &AluWindow, event: &NSEvent) -> Opt
 
 /// The key is handled, and so is what the app did for it. It shows the ring
 /// if it opened a surface, moved the focus or did something where that is, but
-/// not if it closed a surface.
-/// Escape only ever closes.
+/// not if it closed a surface, held on too. Escape only ever closes.
 pub(super) fn finish(shared: &Shared, window: &AluWindow, press: Option<KeyPress>) {
     let Some(press) = press else {
         return;
@@ -87,7 +110,7 @@ pub(super) fn finish(shared: &Shared, window: &AluWindow, press: Option<KeyPress
     // the system's keyboard navigation off, buttons are passed over).
     let used = window.cues().used.take() || press.tab;
     let moved = used || window.firstResponder() != press.focus;
-    let closed = press.escape || now.closed != press.surfaces.closed;
+    let closed = press.escape || press.before != Some(now.closed);
     if now.opened != press.surfaces.opened || moved && !closed {
         show(window, true);
     }
