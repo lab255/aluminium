@@ -62,7 +62,8 @@ pub(super) fn bring_to_front(root: HWND) {
     }
 }
 
-/// What has the foreground, if that is a window of another program.
+/// The program that has the foreground, by its executable's name, if that is
+/// another one. No more than that: a title is not for a public log.
 pub(super) fn other_program_in_front() -> Option<String> {
     let mut process = 0;
     // SAFETY: plain queries; `process` is valid for the write.
@@ -74,7 +75,7 @@ pub(super) fn other_program_in_front() -> Option<String> {
     // None has it for a moment while it goes from one window to another.
     // SAFETY: as above.
     let is_other = !front.0.is_null() && process != unsafe { GetCurrentProcessId() };
-    is_other.then(|| describe_window(front))
+    is_other.then(|| process_name(process))
 }
 
 /// Move top-level window `hwnd` so that the frame the user sees lies in its

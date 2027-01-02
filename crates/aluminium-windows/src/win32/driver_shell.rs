@@ -679,7 +679,7 @@ impl ShellDriver {
     ///
     /// The window is not open; or another is at that point; or another program
     /// came to the front while the button was held, which ends the press. The
-    /// error names that window.
+    /// error names that window, or that program.
     pub fn on_screen(
         &mut self,
         window: WindowId,
