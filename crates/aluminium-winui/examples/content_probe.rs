@@ -246,6 +246,7 @@ mod probe {
             "ring-said" => ring_rule_cases::said(),
             "ring-page" => ring_rule_cases::page(),
             "ring-close" => ring_rule_cases::close(),
+            "ring-held" => ring_rule_cases::held(),
             "surface-states" => state_cases::states(),
             "surface-pickers" => state_cases::picking(),
             "surface-told" => state_cases::told(),

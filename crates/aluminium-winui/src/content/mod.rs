@@ -46,7 +46,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
 use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_ESCAPE, VK_TAB};
+use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
 use ::windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_POINTERDOWN,
     WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_UPDATEUISTATE,
@@ -695,10 +695,7 @@ impl Content for WinUiContent {
         keys::see(msg);
         if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
             self.by_key.set(true);
-            self.key.set(ring::Pressed {
-                surfaces: self.shell.core().surface_counts(),
-                escape: msg.wParam.0 == usize::from(VK_ESCAPE.0),
-            });
+            ring::key_down(self, msg);
             self.by_own_key.set(false);
             let is_tab = msg.wParam.0 == usize::from(VK_TAB.0);
             self.tab.set(is_tab.then(windows::is_shift_down));
@@ -755,7 +752,7 @@ impl Content for WinUiContent {
                         if used {
                             self.by_own_key.set(true);
                             if let Some(window) = self.window(window) {
-                                ring::used(&window);
+                                ring::used(self, &window);
                             }
                             return Offered::Used;
                         }

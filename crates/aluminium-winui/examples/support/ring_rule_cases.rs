@@ -2,16 +2,20 @@
 //! `ring-list` are the cases every backend has
 //! (`aluminium-core/tests/common/ring_rule.rs`), `ring-said` is
 //! `Prop::FocusRing`, `ring-page` a key that brings the next page,
-//! `ring-close` one that closes a dialog whose app moves the focus then.
+//! `ring-close` one that closes a dialog whose app moves the focus then, and
+//! `ring-held` that one held on.
 
 use aluminium_core::protocol::{Appearance, FocusRingVisibility, Rect, WidgetId};
 use aluminium_winui::WinUiTestDriver;
 use windows::core::w;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F10, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, VK_ESCAPE, VK_F10, VK_RETURN, VK_SHIFT, VK_TAB,
+};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_KEYDOWN, WM_KEYUP};
 
 use super::driver_cases::settle;
 use super::menu_cases::shown;
-use super::ring_pages;
+use super::ring_pages::{self, Part};
 use super::ring_rule::{app, check_arrows, check_said, saying_app, Over, Rings, MAIN};
 use super::*;
 
@@ -75,6 +79,35 @@ pub fn close() {
     for key in [Key::Escape, Key::Enter, Key::Space] {
         let mut d = start(ring_pages::closing_app(FocusRingVisibility::Platform));
         ring_pages::check_close(&mut d, key);
+        check(&format!("{key:?}"), true, ());
+    }
+}
+
+/// As the keyboard does it while a key is down.
+fn part_of_a_key(d: &mut WinUiTestDriver, key: Key, part: Part) {
+    let key = match key {
+        Key::Escape => VK_ESCAPE,
+        Key::Enter => VK_RETURN,
+        _ => VK_TAB,
+    };
+    let (message, bits) = match part {
+        Part::Down => (WM_KEYDOWN, 1),
+        Part::Repeat => (WM_KEYDOWN, 1 | (1 << 30)),
+        Part::Up => (WM_KEYUP, 1 | (3 << 30)),
+    };
+    // SAFETY: a post to a live window of this thread.
+    let sent = unsafe {
+        let to = GetFocus();
+        PostMessageW(Some(to), message, WPARAM(key.0.into()), LPARAM(bits))
+    };
+    sent.expect("a window with the focus");
+    settle(d);
+}
+
+pub fn held() {
+    for key in [Key::Escape, Key::Enter] {
+        let mut d = start(ring_pages::closing_app(FocusRingVisibility::Platform));
+        ring_pages::check_held(&mut d, key, part_of_a_key);
         check(&format!("{key:?}"), true, ());
     }
 }

@@ -14,7 +14,10 @@ use aluminium_core::SurfaceCounts;
 use aluminium_windows::line::{readable_on, View};
 use windows::Win32::Foundation::{HWND, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetSysColor, COLOR_WINDOW, COLOR_WINDOWTEXT, SYS_COLOR_INDEX};
-use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CHANGEUISTATE, WM_QUERYUISTATE};
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::WindowsAndMessaging::{
+    SendMessageW, MSG, WM_CHANGEUISTATE, WM_QUERYUISTATE,
+};
 
 use super::widgets::{self, Widget};
 use super::windows::Window;
@@ -43,15 +46,35 @@ impl Shown {
 /// The key that was pressed last, and what was open then.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Pressed {
-    pub(super) surfaces: SurfaceCounts,
-    pub(super) escape: bool,
+    key: usize,
+    surfaces: SurfaceCounts,
+    /// Escape only ever closes. And a key that was pressed where none is seen
+    /// here, in a dialog of Windows' own, is taken to have closed that.
+    closes: bool,
+}
+
+/// Bit 30 of a key-down's `lParam`: the key was down already.
+const REPEATED: isize = 1 << 30;
+
+/// A key goes down. Held, it comes again: the first press stands, and what
+/// that closed it closed for its repeats too.
+pub(super) fn key_down(content: &WinUiContent, msg: &MSG) {
+    let (key, repeated) = (msg.wParam.0, msg.lParam.0 & REPEATED != 0);
+    if repeated && content.key.get().key == key {
+        return;
+    }
+    content.key.set(Pressed {
+        key,
+        surfaces: content.shell.core().surface_counts(),
+        closes: repeated || key == usize::from(VK_ESCAPE.0),
+    });
 }
 
 /// Whether the last key closed a dialog or a popover and opened none: then it
-/// does not count, though the focus moved back. Escape only ever closes.
+/// does not count, though the focus moved back.
 fn only_closed(content: &WinUiContent) -> bool {
     let (was, now) = (content.key.get(), content.shell.core().surface_counts());
-    let closed = was.escape || now.closed != was.surfaces.closed;
+    let closed = was.closes || now.closed != was.surfaces.closed;
     closed && now.opened == was.surfaces.opened
 }
 
@@ -69,8 +92,10 @@ pub(super) fn pressed(content: &WinUiContent, window: &Window) {
 }
 
 /// A control of ours in `window` used a key: where it has the focus shows.
-pub(super) fn used(window: &Window) {
-    set_cues(window.hwnd, true);
+pub(super) fn used(content: &WinUiContent, window: &Window) {
+    if !only_closed(content) {
+        set_cues(window.hwnd, true);
+    }
 }
 
 /// The app has answered the last key: one that it used for something shows
