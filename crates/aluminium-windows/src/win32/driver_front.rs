@@ -62,6 +62,22 @@ pub(super) fn bring_to_front(root: HWND) {
     }
 }
 
+/// The program that has the foreground, by its executable's name, if that is
+/// another one. No more than that: a title is not for a public log.
+pub(super) fn other_program_in_front() -> Option<String> {
+    let mut process = 0;
+    // SAFETY: plain queries; `process` is valid for the write.
+    let front = unsafe {
+        let front = GetForegroundWindow();
+        GetWindowThreadProcessId(front, Some(&mut process));
+        front
+    };
+    // None has it for a moment while it goes from one window to another.
+    // SAFETY: as above.
+    let is_other = !front.0.is_null() && process != unsafe { GetCurrentProcessId() };
+    is_other.then(|| process_name(process))
+}
+
 /// Move top-level window `hwnd` so that the frame the user sees lies in its
 /// monitor's work area. One larger than that goes to its top-left corner.
 /// A window that fills the work area (maximised, full screen), or is

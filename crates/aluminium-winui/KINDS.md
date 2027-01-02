@@ -472,8 +472,11 @@ modal`, `content/modals.rs`):
 ## 5. `TextInput` and `Scroll`
 
 Tested by `content_probe text`, `text-compose`, `text-given-back`, `scroll`, `scroll-start`,
-`scroll-field` and `behind`, and by `kinds_probe text`.
+`scroll-focus`, `scroll-field` and `behind`, and by `kinds_probe text`.
 
+- **What gets the focus is scrolled into view**, the least way, from Tab (XAML does it)
+  and from the app (the content does it). What is in view already stays where it is,
+  and so does what the user holds a press on.
 - **Each edit is told in its place.** `TextChanging` comes in the call that
   changes the text, also for a write by UI Automation, so that an edit stands in
   the queue before what the user does next, in this field or another one.
