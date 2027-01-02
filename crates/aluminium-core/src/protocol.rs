@@ -4180,6 +4180,7 @@ pub struct PointerEvent {
     /// The button that went down or up; for `Move`, the capturing button,
     /// or `None` while hovering; for `Cancel`, the capturing button.
     pub button: Option<PointerButton>,
+    /// Those held at the time; none for `Cancel`.
     pub modifiers: Modifiers,
     /// 1 for a single press, 2 for a double press, and so on, by the
     /// platform's double-click time and distance. The same count is
