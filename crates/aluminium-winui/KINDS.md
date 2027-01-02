@@ -446,8 +446,8 @@ modal`, `content/modals.rs`):
   whatever was told that it is selected; `RangeValue`, with `Value` for the words;
   `Value`, read only, for a drop-down and for a group's text. The options of a
   drawn radio group are elements of their own in a `Selection`. A value that a
-  client sets on a drawn slider reaches the core as a press on the track, or as
-  `AccessibilityAdjusted` where there is an `AccessibilityRange`. Not told: which
+  client sets reaches the core as `AccessibilityAdjusted` where there is an
+  `AccessibilityRange`, as of a drawn slider; else it is refused. Not told: which
   list a row belongs to (`SelectionContainer` is empty).
 - **A control of XAML's that is one of several** (`AccessibilitySelected`; `content_probe
   kinds-says`) has `SelectionItem` from its peer of ours, and the client hears a change.
@@ -472,8 +472,11 @@ modal`, `content/modals.rs`):
 ## 5. `TextInput` and `Scroll`
 
 Tested by `content_probe text`, `text-compose`, `text-given-back`, `scroll`, `scroll-start`,
-`scroll-field` and `behind`, and by `kinds_probe text`.
+`scroll-focus`, `scroll-field` and `behind`, and by `kinds_probe text`.
 
+- **What gets the focus is scrolled into view**, the least way, from Tab (XAML does it)
+  and from the app (the content does it). What is in view already stays where it is,
+  and so does what the user holds a press on.
 - **Each edit is told in its place.** `TextChanging` comes in the call that
   changes the text, also for a write by UI Automation, so that an edit stands in
   the queue before what the user does next, in this field or another one.
@@ -731,7 +734,7 @@ peer of ours. That shows other days and chooses none.
 WinUI's `WebView2` control, in a panel of ours. `kinds/web_view.rs` is where the page is
 shown, `content/web.rs` goes between it and the rules, which are
 `aluminium_windows::web_view`'s. Tested by `content_probe web`, `web-ask`, `web-fails`,
-`web-place`, `web-keys`, `web-f6`, `web-f6-alone` and `web-f6-dialog`, with pages in files and no network.
+`web-place`, `web-keys`, `web-keys-page`, `web-close`, `web-close-page`, `web-f6`, `web-f6-alone` and `web-f6-dialog`, with pages in files and no network.
 
 - **One set of rules.** What starts when, who decides about a navigation, which page may
   send messages, how often a page is loaded again: Win32's code does that here too. It

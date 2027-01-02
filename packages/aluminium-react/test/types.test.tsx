@@ -43,7 +43,7 @@ export function Takes({ children }: { children?: ReactNode }) {
       <VStack gap="group">{children}{null}{false}{text && <Text>{text}</Text>}{[1, 2].map((i) => <Text key={i}>{i}</Text>)}</VStack>
       {field.current && createPortal(<Text>there</Text>, { in: field.current, slot: 'content' })}
       <LogView ref={(handle) => handle?.append('line')} />
-      <WebView url="app://index.html" ref={(handle) => handle?.reload()} onDownloadsMissed={(m) => m.reason === 'dropped' && m.count > 1} />
+      <WebView url="app://index.html" keys="pageFirst" ref={(handle) => handle?.reload()} onDownloadsMissed={(m) => m.reason === 'dropped' && m.count > 1} />
     </Page>
   );
 }

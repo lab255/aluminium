@@ -232,21 +232,6 @@ impl Pointer {
         (self.tell)(Event::AccessibilityAction { id, action });
     }
 
-    /// As a press at `at`, and its end. `false`: not while the user holds
-    /// another in the window.
-    pub fn press_at(&self, at: (f32, f32)) -> bool {
-        if self.tell.is_press_held() {
-            return false;
-        }
-        if self.mask.get().contains(PointerMask::PRESS) {
-            for phase in [PointerPhase::Down, PointerPhase::Up] {
-                let button = Some(PointerButton::Primary);
-                self.send(phase, at, button, Modifiers::NONE, 1);
-            }
-        }
-        true
-    }
-
     /// A press of it is not over.
     pub fn is_held(&self) -> bool {
         self.held.get().is_some()

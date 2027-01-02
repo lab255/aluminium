@@ -676,11 +676,15 @@ fn release_leftovers(shared: &Rc<Shared>) {
 /// dispatched as usual. Focus changes are reported afterwards. A panic caught in any window procedure becomes the
 /// session's error and stops the loop.
 fn process_message(shared: &Rc<Shared>, msg: &MSG) {
+    let only_a_stop = pan::is_only_a_stop(msg);
     // What a message from outside left behind (the focus going to another
     // app) came before this one.
     if !shared.pending.borrow().is_empty() {
         pump(shared);
         absorb_panic(shared);
+    }
+    if only_a_stop {
+        return;
     }
     let _delivering = drawn_menu::Delivering::enter();
     // R5-W1: the focus a pointer press moves is not revealed; any other

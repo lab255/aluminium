@@ -50,11 +50,13 @@ use windows::Win32::UI::Accessibility::{
     UIA_InvokePatternId, UIA_IsContentElementPropertyId, UIA_IsControlElementPropertyId,
     UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId, UIA_IsRequiredForFormPropertyId,
     UIA_LocalizedControlTypePropertyId, UIA_NamePropertyId, UIA_ProgressBarControlTypeId,
-    UIA_RangeValuePatternId, UIA_RangeValueValuePropertyId, UIA_SliderControlTypeId,
-    UIA_SpinnerControlTypeId, UIA_TextControlTypeId, UIA_ThumbControlTypeId, UIA_ValuePatternId,
-    UIA_ValueValuePropertyId, UiaClientsAreListening, UiaHostProviderFromHwnd,
-    UiaRaiseAutomationPropertyChangedEvent, UiaReturnRawElementProvider, UiaRootObjectId,
-    UIA_E_ELEMENTNOTENABLED, UIA_PATTERN_ID, UIA_PROPERTY_ID,
+    UIA_RangeValueLargeChangePropertyId, UIA_RangeValueMaximumPropertyId,
+    UIA_RangeValueMinimumPropertyId, UIA_RangeValuePatternId, UIA_RangeValueSmallChangePropertyId,
+    UIA_RangeValueValuePropertyId, UIA_SliderControlTypeId, UIA_SpinnerControlTypeId,
+    UIA_TextControlTypeId, UIA_ThumbControlTypeId, UIA_ValuePatternId, UIA_ValueValuePropertyId,
+    UiaClientsAreListening, UiaHostProviderFromHwnd, UiaRaiseAutomationPropertyChangedEvent,
+    UiaReturnRawElementProvider, UiaRootObjectId, UIA_E_ELEMENTNOTENABLED, UIA_PATTERN_ID,
+    UIA_PROPERTY_ID,
 };
 
 /// The heading provider. It holds plain data; each call reads the widget
@@ -242,25 +244,20 @@ fn range_state(shared: &Win32Content, id: WidgetId) -> Option<RangeState> {
     })
 }
 
-/// Set the value of range surface `hwnd` as an assistive client asks: an
-/// `AccessibilityRange`'s goes to the core as it is; a themed slider's,
-/// which has none, as a press on its track.
+/// An assistive client asks for `value` of range surface `hwnd`: the core hears
+/// of it, and sends the new one if the app takes it.
 pub(super) fn set_value(shared: &Rc<Win32Content>, hwnd: HWND, value: f64) {
-    let adjustable = {
+    let id = {
         let st = shared.state.borrow();
         let id = st.widget_ids.get(&key(hwnd)).copied();
         id.filter(|id| {
-            st.widgets.get(&id.0).is_some_and(|w| {
-                let themed = &w.a11y.themed;
-                themed.adjustable.is_some() && themed.enabled && range_role(w.a11y.role).is_some()
-            })
+            let w = st.widgets.get(&id.0);
+            w.is_some_and(|w| settable(w) && w.a11y.themed.enabled)
         })
     };
-    match adjustable {
-        Some(id) => shared
-            .shell
-            .deliver_now(Event::AccessibilityAdjusted { id, value }),
-        None => press_value(shared, hwnd, value),
+    if let Some(id) = id {
+        let asked = Event::AccessibilityAdjusted { id, value };
+        shared.shell.deliver_now(asked);
     }
 }
 
@@ -275,7 +272,7 @@ fn told_without_focus(shared: &Win32Content, id: WidgetId, hwnd: HWND) -> bool {
 }
 
 /// Widget `id`'s `AccessibilityRange` was `was`: tell whoever listens what
-/// its value is now.
+/// its limits, its step and its value are now.
 pub(super) fn range_changed(
     shared: &Rc<Win32Content>,
     id: WidgetId,
@@ -305,12 +302,18 @@ pub(super) fn range_changed(
         // SAFETY: a provider of this thread; UIA takes its own reference.
         let _ = unsafe { UiaRaiseAutomationPropertyChangedEvent(&provider, property, &old, &new) };
     };
-    if was.value != now.value {
-        raise(
-            UIA_RangeValueValuePropertyId,
-            was.value.into(),
-            now.value.into(),
-        );
+    // The value last: a client that hears of it knows its limits by then.
+    let large = |range: &AccessibilityRange| large_change(range.min, range.max);
+    for (property, old, new) in [
+        (UIA_RangeValueMinimumPropertyId, was.min, now.min),
+        (UIA_RangeValueMaximumPropertyId, was.max, now.max),
+        (UIA_RangeValueSmallChangePropertyId, was.step, now.step),
+        (UIA_RangeValueLargeChangePropertyId, large(was), large(&now)),
+        (UIA_RangeValueValuePropertyId, was.value, now.value),
+    ] {
+        if old != new {
+            raise(property, old.into(), new.into());
+        }
     }
     if was.words() != now.words() {
         let words = |range: &AccessibilityRange| text_variant(range.words().unwrap_or_default());
@@ -318,55 +321,9 @@ pub(super) fn range_changed(
     }
 }
 
-/// Set themed slider `id` to `value` as a press at that value's position
-/// on its track: the thumb's centre travels from half the thumb's width
-/// to the width minus that (the core's slider), so the press lands where
-/// the core maps it back to `value`. One `ValueChanged`, as a click.
-pub(super) fn press_value(shared: &Rc<Win32Content>, hwnd: HWND, value: f64) {
-    use aluminium_core::protocol::{
-        Event, NativeParent, PointerButton, PointerEvent, PointerPhase, WidgetKind,
-    };
-    let target = {
-        let st = shared.state.borrow();
-        let Some(id) = st.widget_ids.get(&key(hwnd)).copied() else {
-            return;
-        };
-        let Some(w) = st.widgets.get(&id.0) else {
-            return;
-        };
-        let Some((min, max)) = w.a11y.themed.limits() else {
-            return;
-        };
-        if !w.a11y.themed.enabled || max <= min {
-            return;
-        }
-        // The rail's parts: filled, thumb, rest.
-        let parts: Vec<f32> =
-            super::order::document_children(&st, NativeParent::SurfaceContent(id))
-                .into_iter()
-                .filter_map(|c| st.widgets.get(&c.0))
-                .filter(|c| c.kind == WidgetKind::Surface)
-                .map(|c| c.frame.width)
-                .collect();
-        let thumb = if parts.len() == 3 { parts[1] } else { 0.0 };
-        let f = ((value - min) / (max - min)).clamp(0.0, 1.0) as f32;
-        let x = thumb / 2.0 + f * (w.frame.width - thumb).max(1.0);
-        (id, x, w.frame.height / 2.0)
-    };
-    let (id, x, y) = target;
-    let began = super::modals::Began::now(shared);
-    for phase in [PointerPhase::Down, PointerPhase::Up] {
-        // The app may have opened a dialog at the first: the press ends as
-        // one that is taken away.
-        let phase = match began.goes_on(shared, hwnd) {
-            true => phase,
-            false => PointerPhase::Cancel,
-        };
-        let mut event = PointerEvent::new(id, phase, x, y);
-        event.button = Some(PointerButton::Primary);
-        event.click_count = 1;
-        shared.shell.deliver_now(Event::Pointer(event));
-    }
+/// What a client is told that a large step is.
+fn large_change(min: f64, max: f64) -> f64 {
+    (max - min) / 10.0
 }
 
 /// The roles a range provider serves, for a surface that has limits.
@@ -399,11 +356,10 @@ fn serves_range(w: &WidgetData) -> bool {
         && range_role(w.a11y.role).is_some()
 }
 
-/// Whether automation may set the value, while the surface is enabled: a
-/// themed slider's, or that of any surface with an `AccessibilityRange`.
+/// Whether automation may set the value, while the surface is enabled: that of
+/// a surface with an `AccessibilityRange`, as a themed slider has.
 pub(super) fn settable(w: &WidgetData) -> bool {
-    serves_range(w)
-        && (w.a11y.role == Some(AccessibilityRole::Slider) || w.a11y.themed.adjustable.is_some())
+    serves_range(w) && w.a11y.themed.adjustable.is_some()
 }
 
 impl IRawElementProviderSimple_Impl for RangeProvider_Impl {
@@ -517,7 +473,7 @@ impl IRangeValueProvider_Impl for RangeProvider_Impl {
         Ok(self.state()?.map_or(0.0, |r| r.min))
     }
     fn LargeChange(&self) -> Result<f64> {
-        Ok(self.state()?.map_or(0.0, |r| (r.max - r.min) / 10.0))
+        Ok(self.state()?.map_or(0.0, |r| large_change(r.min, r.max)))
     }
     fn SmallChange(&self) -> Result<f64> {
         Ok(self

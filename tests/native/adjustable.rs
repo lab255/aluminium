@@ -56,6 +56,30 @@ pub fn app() -> App {
                     heard.update(|n| *n += 1);
                 },
             );
+        // Drawn sliders, which bring a range of their own. The first is set
+        // between two of its steps.
+        let (coarse, heard_coarse) = (signal(45.0f64), signal(0u32));
+        let (smooth, off) = (signal(0.5f64), signal(30.0f64));
+        let drawn = |slider: Slider, id: &str| {
+            let slider = slider.control_style(ControlStyle::Themed);
+            slider.a11y_label("Drawn").width(120.0).test_id(id)
+        };
+        let sliders = Column::new()
+            .child(drawn(
+                Slider::new(0.0, 100.0)
+                    .step(30.0)
+                    .value(move || coarse.get())
+                    .on_change(move |value| {
+                        coarse.set(value);
+                        heard_coarse.update(|n| *n += 1);
+                    }),
+                "coarse",
+            ))
+            .child(drawn(Slider::new(0.0, 1.0).bind(smooth), "smooth"))
+            .child(drawn(
+                Slider::new(0.0, 100.0).step(30.0).bind(off).enabled(false),
+                "off",
+            ));
         // Without a range: its value is only read.
         let reading = Surface::new()
             .width(120.0)
@@ -68,6 +92,13 @@ pub fn app() -> App {
             .gap(8.0)
             .child(slider)
             .child(reading)
+            .child(sliders)
+            .child(Text::dynamic(move || {
+                let (value, heard) = (coarse.get(), heard_coarse.get());
+                format!("coarse {value} heard {heard}")
+            }))
+            .child(Text::dynamic(move || format!("smooth {:.3}", smooth.get())))
+            .child(Text::dynamic(move || format!("off {}", off.get())))
             // The drawn field: a native one has parts of its own.
             .child(
                 DatePicker::new(due)
@@ -87,7 +118,7 @@ pub fn app() -> App {
             .child(Text::dynamic(move || format!("locked {}", locked.get())))
             .into()
     });
-    App::new().window(window.size(420.0, 360.0))
+    App::new().window(window.size(420.0, 480.0))
 }
 
 /// Read, set, step and clamp the slider and a date's segments, and be
@@ -122,6 +153,51 @@ pub fn run(client: &mut impl Assistive) {
     assert_ne!(client.settable(plain), Some(true));
     assert!(!client.set(plain, 0.7));
     assert!(!client.step(plain, true, 0.25));
+
+    // A drawn slider goes by its own steps, as it does by the arrow keys, and
+    // the app hears of each change once.
+    let coarse = find(client, "coarse");
+    let number = |value: f64, max: f64| Reading {
+        value,
+        min: 0.0,
+        max,
+        words: None,
+    };
+    assert_eq!(client.read(coarse), number(45.0, 100.0));
+    assert_ne!(client.settable(coarse), Some(false));
+    for (up, now) in [
+        (true, 60),
+        (true, 90),
+        (true, 100),
+        (false, 90),
+        (false, 60),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(n, (up, value))| (*up, (value, n + 1)))
+    {
+        assert!(client.step(coarse, up, 30.0), "{now:?}");
+        let (value, heard) = now;
+        let text = format!("coarse {value} heard {heard}");
+        assert!(client.shows(&text), "a step to {text}");
+    }
+    assert!(client.set(coarse, 41.0));
+    assert!(client.shows("coarse 30 heard 6"), "the nearest");
+    assert!(client.set(coarse, 29.0));
+    assert!(client.shows("coarse 30 heard 6"), "it is there");
+    assert_eq!(client.read(coarse), number(30.0, 100.0));
+    let smooth = find(client, "smooth");
+    assert_eq!(client.read(smooth), number(0.5, 1.0));
+    assert!(client.set(smooth, 0.375));
+    assert!(client.shows("smooth 0.375"), "exactly");
+    assert!(client.step(smooth, true, 0.01));
+    assert!(client.shows("smooth 0.385"), "a hundredth");
+    let off = find(client, "off");
+    assert_eq!(client.read(off), number(30.0, 100.0));
+    assert_ne!(client.settable(off), Some(true));
+    assert!(!client.set(off, 60.0));
+    assert!(!client.step(off, true, 30.0));
+    assert!(client.shows("off 30"));
 
     // A date's segments. A month reads out by its name.
     let month = find(client, "due.month");

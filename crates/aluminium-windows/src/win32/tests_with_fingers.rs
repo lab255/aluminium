@@ -20,6 +20,7 @@ use aluminium_core::components::content::{
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Event, Key, Modifiers, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{Pane, SplitView};
 
 use super::drawn_alert::parts_of;
 use super::driver::Win32TestDriver;
@@ -37,8 +38,8 @@ use windows::Win32::UI::Input::Pointer::{
     POINTER_TOUCH_INFO, TOUCH_FEEDBACK_NONE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, SendMessageW, SetWindowPos, CB_GETDROPPEDSTATE, CB_SHOWDROPDOWN, LB_GETTOPINDEX,
-    PT_TOUCH, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, WM_KEYDOWN,
+    GetCursorPos, SendMessageW, SetWindowPos, BM_GETCHECK, CB_GETDROPPEDSTATE, CB_SHOWDROPDOWN,
+    LB_GETTOPINDEX, PT_TOUCH, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, WM_KEYDOWN,
 };
 
 /// Whether this process has put a finger on the screen.
@@ -837,4 +838,355 @@ fn a_finger_ends_the_swing_of_a_table() {
             assert!(now >= before + 30.0, "{before} {now}");
         }
     }
+}
+
+/// A finger drags the divider of a split view, beside a pane that scrolls, just pulled or
+/// not, and also where the page round it scrolls: the pane follows it, and nothing
+/// scrolls.
+#[test]
+fn a_finger_drags_a_divider() {
+    let _serial = serial();
+    for in_page in [false, true] {
+        let sizes = Rc::new(RefCell::new(Vec::<f32>::new()));
+        let told = sizes.clone();
+        let mut driver = start(window(move || {
+            let told = told.clone();
+            let rows = (0..60).map(|n| Text::new(format!("row {n}")));
+            let rows = rows.fold(Column::new(), |all, row| all.child(row));
+            let split = SplitView::new()
+                .pane(Pane::new(Scroll::new(rows)).size(200.0))
+                .pane(Pane::new(Text::new("content")))
+                .on_change(move |change| told.borrow_mut().push(change.sizes[0]));
+            let split = Column::new().height(200.0).child(split);
+            match in_page {
+                true => {
+                    let below = Text::new("below").height(900.0);
+                    Scroll::new(Column::new().child(split).child(below)).into()
+                }
+                false => split.into(),
+            }
+        }));
+        in_front(&mut driver);
+        let pane = nth(&driver, WidgetKind::Scroll, usize::from(in_page));
+        let view = driver.hwnd(pane).unwrap();
+        // On the line, which is next to the pane.
+        let line = |view| POINT {
+            x: screen_rect(view).right + 1,
+            y: middle(view).y,
+        };
+        let tops = |driver: &Win32TestDriver| -> Vec<i32> {
+            let all = (0..=usize::from(in_page)).map(|n| nth(driver, WidgetKind::Scroll, n));
+            all.map(|id| scrolled(driver, id)).collect()
+        };
+        for pulled in [false, true] {
+            if pulled {
+                let from = middle(view);
+                pull(&mut driver, from, (0, -60));
+                assert!(scrolled(&driver, pane) >= 20);
+            }
+            let what = format!("in a page: {in_page}, pulled before: {pulled}");
+            let (before, width) = (tops(&driver), screen_rect(view));
+            let size = sizes.borrow().last().copied().unwrap_or(200.0);
+            let from = line(view);
+            pull(&mut driver, from, (60, 0));
+            let wider = screen_rect(view).right - width.right;
+            assert!((55..=65).contains(&wider), "{what}: {wider}");
+            let last = sizes.borrow().last().copied().expect("a change");
+            assert!(last > size, "{what}: {size} {last}");
+            assert_eq!(tops(&driver), before, "{what}");
+        }
+    }
+}
+
+/// What the app is told of presses.
+fn told(driver: &mut Win32TestDriver) -> Vec<String> {
+    let of = |event: &Event| match event {
+        Event::Pointer(event) => Some(format!("{:?}", event.phase)),
+        Event::Clicked { .. } => Some("Clicked".into()),
+        _ => None,
+    };
+    driver.take_events().iter().filter_map(of).collect()
+}
+
+/// A quick finger from `from`, which leaves what it pulled swinging.
+fn swing(driver: &mut Win32TestDriver, from: POINT, by: i32) {
+    stroke(driver, from, (0, by), 5, true);
+}
+
+/// A short tap, with no wait after it.
+fn quick_tap(driver: &mut Win32TestDriver, at: POINT) {
+    stroke(driver, beside_pointer(at), (0, 0), 3, true);
+}
+
+/// A tap that ends the swing of a page is told to nobody in it, a surface or a control of
+/// Windows'. The next one is, and a press of the mouse during a swing.
+#[test]
+fn a_tap_that_ends_a_swing_presses_nothing() {
+    let _serial = serial();
+    for what in ["surfaces", "buttons"] {
+        let mut driver = start(window(move || {
+            let all = (0..200).fold(Column::new(), |all, _| match what {
+                "buttons" => all.child(Button::new("A button").on_click(|| {})),
+                _ => all.child(drag_surface()),
+            });
+            Scroll::new(all).into()
+        }));
+        in_front(&mut driver);
+        let page = nth(&driver, WidgetKind::Scroll, 0);
+        let kind = match what {
+            "buttons" => WidgetKind::Button,
+            _ => WidgetKind::Surface,
+        };
+        let x = middle(driver.hwnd(nth(&driver, kind, 0)).unwrap()).x;
+        let y = middle(driver.hwnd(page).unwrap()).y;
+        let from = POINT { x, y };
+        swing(&mut driver, from, -120);
+        quick_tap(&mut driver, from);
+        let ended = scrolled(&driver, page);
+        driver.run_for(Duration::from_millis(600));
+        assert_eq!(scrolled(&driver, page), ended, "{what}: it has stopped");
+        assert_eq!(told(&mut driver), [""; 0], "{what}");
+        // Or goes on to a pull.
+        swing(&mut driver, from, -120);
+        pull(&mut driver, beside_pointer(from), (0, -60));
+        assert!(scrolled(&driver, page) > ended + 100, "{what}");
+        assert_eq!(told(&mut driver), [""; 0], "{what}");
+        // At rest again.
+        tap(&mut driver, beside_pointer(from));
+        assert_ne!(told(&mut driver), [""; 0], "{what}: an ordinary tap");
+        if what == "buttons" {
+            // One goes on under the mouse, which lets go beside it.
+            continue;
+        }
+        swing(&mut driver, from, -120);
+        let at = beside_pointer(from);
+        move_to(&mut driver, (at.x, at.y));
+        left(&mut driver, true);
+        left(&mut driver, false);
+        driver.pump(SETTLE);
+        assert_ne!(told(&mut driver), [""; 0], "{what}: the mouse");
+    }
+}
+
+/// What does not swing takes a tap as always: what is beside the page, and the page round
+/// one that swings. One inside it swings with it.
+#[test]
+fn a_tap_beside_what_swings_is_an_ordinary_one() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let many = (0..200).fold(Column::new(), |all, _| all.child(drag_surface()));
+        let inner = Scroll::new(many).height(1500.0);
+        let round = Column::new()
+            .child(drag_surface().height(60.0))
+            .child(inner);
+        Column::new()
+            .child(drag_surface().height(40.0))
+            .child(Scroll::new(round).height(220.0))
+            .into()
+    }));
+    in_front(&mut driver);
+    let at = |driver: &Win32TestDriver, kind, n| middle(driver.hwnd(nth(driver, kind, n)).unwrap());
+    let beside = at(&driver, WidgetKind::Surface, 0);
+    let round = at(&driver, WidgetKind::Surface, 1);
+    let (page, inner) = (
+        nth(&driver, WidgetKind::Scroll, 0),
+        nth(&driver, WidgetKind::Scroll, 1),
+    );
+    let view = screen_rect(driver.hwnd(page).unwrap());
+    let inside = POINT {
+        x: round.x,
+        y: view.bottom - 20,
+    };
+    for (name, place) in [("beside", beside), ("round", round)] {
+        let before = scrolled(&driver, inner);
+        swing(&mut driver, inside, -100);
+        assert!(scrolled(&driver, inner) > before, "{name}");
+        quick_tap(&mut driver, place);
+        driver.pump(SETTLE);
+        let told = told(&mut driver);
+        assert_eq!(told.first().map(String::as_str), Some("Down"), "{name}");
+        driver.run_for(Duration::from_millis(1500));
+    }
+    let _ = told(&mut driver);
+    swing(&mut driver, round, -40);
+    assert!(scrolled(&driver, page) > 0);
+    quick_tap(&mut driver, inside);
+    driver.run_for(Duration::from_millis(600));
+    assert_eq!(told(&mut driver), [""; 0], "inside");
+}
+
+/// A tap that ends the swing of a table selects no row. One does where the rows are at
+/// their end, which Windows' swing goes on beyond.
+#[test]
+fn a_tap_that_ends_the_swing_of_a_table_selects_nothing() {
+    let _serial = serial();
+    let row = signal(None::<u32>);
+    let mut driver = start(window(move || rows(2000).selection(row).into()));
+    in_front(&mut driver);
+    let table = nth(&driver, WidgetKind::Table, 0);
+    let (body, _) = super::table::tests::rows_window(&driver, table);
+    let at = middle(body);
+    swing(&mut driver, at, -120);
+    quick_tap(&mut driver, at);
+    driver.run_for(Duration::from_millis(600));
+    assert_eq!(row.get_untracked(), None);
+    tap(&mut driver, beside_pointer(at));
+    assert!(row.get_untracked().is_some());
+
+    driver.scroll_table(table, 0).unwrap();
+    row.set(None);
+    driver.run_for(OPEN);
+    assert_eq!(offset(&driver, table), 0.0);
+    pull(&mut driver, at, (0, -60));
+    assert!(offset(&driver, table) > 0.0);
+    swing(&mut driver, at, 120);
+    assert_eq!(offset(&driver, table), 0.0);
+    quick_tap(&mut driver, at);
+    driver.pump(SETTLE);
+    assert!(row.get_untracked().is_some(), "the rows are at rest");
+}
+
+/// A swing that takes the row away in which the finger was leaves nothing to the next tap.
+#[test]
+fn a_swing_that_ends_by_itself_leaves_the_next_tap() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        Table::new(|| (0..2000).collect(), |i: &u32| *i)
+            .column(TableColumn::new("b", "B", |_: &u32| {
+                Cell::view(drag_surface)
+            }))
+            .into()
+    }));
+    in_front(&mut driver);
+    let table = nth(&driver, WidgetKind::Table, 0);
+    let from = middle(driver.hwnd(nth(&driver, WidgetKind::Surface, 4)).unwrap());
+    for _ in 0..3 {
+        let before = offset(&driver, table);
+        swing(&mut driver, from, -120);
+        let left = offset(&driver, table);
+        driver.run_for(Duration::from_millis(700));
+        let after = offset(&driver, table);
+        assert!(
+            before < left && left + 100.0 < after,
+            "{before} {left} {after}"
+        );
+        // Back to where a surface is in the middle of the finger.
+        driver.scroll_table(table, 0).unwrap();
+        driver.pump(SETTLE);
+        let _ = told(&mut driver);
+        tap(&mut driver, beside_pointer(from));
+        assert_eq!(told(&mut driver).first().map(String::as_str), Some("Down"));
+    }
+}
+
+/// The same in an open drawn menu: the tap chooses nothing and leaves it open.
+#[test]
+fn a_tap_that_ends_the_swing_of_a_menu_chooses_nothing() {
+    let _serial = serial();
+    let log = Rc::new(RefCell::new(0));
+    let l = log.clone();
+    let mut driver = start(window(move || {
+        let l = l.clone();
+        Surface::new()
+            .padding(8.0)
+            .child(Text::new("row"))
+            .context_menu(move || {
+                (0..400).fold(Menu::new(""), |menu, i| {
+                    let l = l.clone();
+                    menu.item(MenuItem::new(format!("Item {i}"), move || {
+                        *l.borrow_mut() += 1
+                    }))
+                })
+            })
+            .into()
+    }));
+    to_front(&mut driver);
+    open_menu(&mut driver);
+    let (x, y) = centre(shown(&driver)[0].area);
+    let at = POINT { x, y };
+    driver.run_for(OPEN);
+    swing(&mut driver, at, -120);
+    quick_tap(&mut driver, at);
+    driver.run_for(Duration::from_millis(600));
+    assert_eq!((shown(&driver).len(), *log.borrow()), (1, 0));
+    tap(&mut driver, beside_pointer(at));
+    assert_eq!((shown(&driver).len(), *log.borrow()), (0, 1));
+}
+
+/// In a drawn alert a tap on the text ends its swing and goes to nobody. The buttons under
+/// it stay where they are, and answer during a swing.
+#[test]
+fn a_tap_in_an_alert_that_swings_goes_by_where_it_is() {
+    let _serial = serial();
+    let (mut driver, answers, _) = launch(WindowAppearance::Light);
+    driver.resize_window(WindowId(1), 320.0, 260.0).unwrap();
+    driver.pump(SETTLE);
+    let long = save().message("Your changes will be lost if you don't save them. ".repeat(60));
+    let popup = ask(&mut driver, long).expect("drawn");
+    driver.run_for(OPEN);
+    let shared = driver.session().shared.clone();
+    let (layout, parts) = parts_of(&shared, popup).unwrap();
+    let frame = screen_rect(popup);
+    let text = POINT {
+        x: frame.left + layout.viewport.x + layout.viewport.w / 2,
+        y: frame.top + layout.viewport.bottom() - 10,
+    };
+    swing(&mut driver, text, -60);
+    let dropped = super::pan::dropped();
+    quick_tap(&mut driver, text);
+    driver.pump(SETTLE);
+    assert_eq!(super::pan::dropped(), dropped + 1);
+    assert!(alive(popup) && answers.borrow().is_empty());
+    driver.run_for(OPEN);
+    swing(&mut driver, text, -60);
+    let before = parts_of(&shared, popup).unwrap().0.title.y;
+    assert!(before < layout.title.y);
+    quick_tap(&mut driver, middle(*parts.last().unwrap()));
+    wait(&mut driver, &answers, 1);
+    assert_eq!(super::pan::dropped(), dropped + 1);
+}
+
+/// An alert that closes while it swings leaves nothing of that to the next one: a tap on
+/// its check box checks it.
+#[test]
+fn an_alert_closed_in_a_swing_leaves_the_next_tap() {
+    let _serial = serial();
+    let (mut driver, answers, _) = launch(WindowAppearance::Light);
+    driver.resize_window(WindowId(1), 320.0, 260.0).unwrap();
+    driver.pump(SETTLE);
+    let long = save().message("Your changes will be lost if you don't save them. ".repeat(60));
+    let popup = ask(&mut driver, long).expect("drawn");
+    driver.run_for(OPEN);
+    let shared = driver.session().shared.clone();
+    let (layout, _) = parts_of(&shared, popup).unwrap();
+    let frame = screen_rect(popup);
+    let text = POINT {
+        x: frame.left + layout.viewport.x + layout.viewport.w / 2,
+        y: frame.top + layout.viewport.bottom() - 10,
+    };
+    swing(&mut driver, text, -60);
+    driver.respond_to_next_alert(Some(2));
+    wait(&mut driver, &answers, 1);
+    driver.resize_window(WindowId(1), 480.0, 360.0).unwrap();
+    driver.pump(SETTLE);
+    let next = save().suppression(AlertSuppression::new("Don't ask again"));
+    let popup = ask(&mut driver, next).expect("drawn");
+    driver.run_for(OPEN);
+    let (_, parts) = parts_of(&shared, popup).unwrap();
+    tap(&mut driver, middle(parts[2]));
+    // SAFETY: a plain query of a live button.
+    let checked = unsafe { SendMessageW(parts[2], BM_GETCHECK, None, None) }.0;
+    assert_eq!(checked, 1);
+    driver.respond_to_next_alert(Some(2));
+    wait(&mut driver, &answers, 2);
+}
+
+/// What `GetMessageExtraInfo` says of a finger, a pen and a mouse.
+#[test]
+fn only_what_windows_made_of_a_finger_is_dropped() {
+    let made = [0xFF51_5782, 0xFF51_5702, 0, 0x80];
+    assert_eq!(
+        made.map(super::pan::is_of_touch),
+        [true, false, false, false]
+    );
 }

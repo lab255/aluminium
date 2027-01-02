@@ -1204,7 +1204,8 @@ export type Prop =
   | { TextTabKey: TextTabKey }
   | { ModalToolbar: ModalToolbar }
   | { AccessibilityActions: number }
-  | { FocusRing: FocusRingVisibility };
+  | { FocusRing: FocusRingVisibility }
+  | { WebKeys: WebKeys };
 
 export interface RadiusScale {
   base: number;
@@ -1527,6 +1528,11 @@ export type WebDownloadState =
     detail: string;
   } }
   | 'Cancelled';
+
+export type WebKeys =
+  | 'AppFirst'
+  | 'PageFirst'
+  | 'Unknown';
 
 export type WebViewFailureReason =
   | 'HostNotFound'

@@ -1377,6 +1377,13 @@ other test programs, which compute. That is some 7 minutes less.
 - Cargo starts each program through `appkit-beside-runner.sh`, which picks the
   tests. `test-appkit-beside.sh` checks both scripts.
 
+Two of the AppKit tests, `rings::a_late_one_comes_to_the_screen` and
+`rings::a_click_takes_it_from_the_screen`, look at the focus ring on the screen,
+as no capture of a view has it. They take a picture of their own window with
+`screencapture`, and only where `ALUMINIUM_TEST_SCREEN=1`, which CI's macOS jobs
+set. Elsewhere they say that they were left out: macOS may ask you to let your
+terminal record the screen.
+
 ### Oldest macOS
 
 macOS 14 is the floor: the oldest macOS that Aluminium is for

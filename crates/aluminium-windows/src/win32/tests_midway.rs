@@ -301,8 +301,8 @@ fn a_row_is_not_activated_after_the_dialog() {
 }
 
 /// A surface that reports presses and is clicked: the dialog comes at the
-/// release, and there is no click. As the pointer brings it, and as assistive
-/// technology sets a slider, by a press and a release.
+/// release, and there is no click. Assistive technology that sets a slider, whose
+/// app opens one then, presses nothing at all.
 #[test]
 fn a_release_that_opens_a_dialog_is_no_click() {
     let _serial = serial();
@@ -348,8 +348,11 @@ fn a_release_that_opens_a_dialog_is_no_click() {
         unsafe { range.SetValue(7.0) }.expect("set");
         on.driver.run_for(Duration::from_millis(50));
         answer.was_given(&on, "a slider");
-        let told = phases(&on.driver.take_events());
-        assert_eq!(told, [PointerPhase::Down, PointerPhase::Cancel]);
+        assert_eq!(volume.get_untracked(), 7.0);
+        let told = on.driver.take_events();
+        assert_eq!(phases(&told), [], "{answer:?}");
+        let set = |e: &&Event| matches!(e, Event::AccessibilityAdjusted { .. });
+        assert_eq!(told.iter().filter(set).count(), 1, "{answer:?}: {told:?}");
     }
 }
 

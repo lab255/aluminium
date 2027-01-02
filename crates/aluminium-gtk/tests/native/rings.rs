@@ -8,9 +8,10 @@ use crate::ring_rule::{
     app, check, check_arrows, check_said, find, saying_app, Over, Rings, EMPTY, MAIN,
 };
 use aluminium_core::components::shell::{Alert, AlertAction};
-use aluminium_core::inspect::BackendTestDriver;
+use aluminium_core::controls::Segmented;
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{FocusRingVisibility, Rect, WidgetId, WindowId};
+use aluminium_core::protocol::{FocusRingVisibility, Rect, WidgetId, WidgetKind, WindowId};
 use aluminium_gtk::GtkTestDriver;
 use gtk4::prelude::*;
 use std::cell::Cell;
@@ -36,6 +37,10 @@ pub const CASES: &[Case] = &[
     (
         "a_key_that_closes_a_dialog_brings_no_ring_to_where_the_app_goes",
         closes_and_goes,
+    ),
+    (
+        "a_click_on_an_option_or_a_segment_gives_the_focus_without_a_ring",
+        clicked_parts,
     ),
     (
         "a_key_that_is_let_go_in_another_window_is_over",
@@ -128,6 +133,48 @@ fn closes_and_goes() {
             &mut driver(ring_pages::closing_app(FocusRingVisibility::Platform)),
             key,
         );
+    }
+}
+
+/// A press on a part of a drawn control gives the whole the focus. That is the
+/// pointer's doing, also where a key was used before it, and an arrow key in there
+/// counts again.
+fn clicked_parts() {
+    let window = || {
+        let group = RadioGroup::new(["Small", "Medium", "Large"]).bind(signal(0));
+        let segments = Segmented::new(["List", "Grid", "Map"]).bind(signal(0));
+        Column::new()
+            .gap(12.0)
+            .padding(16.0)
+            .child(TextInput::new())
+            .child(group.control_style(ControlStyle::Themed))
+            .child(segments)
+            .into()
+    };
+    let mut driver = driver(App::new().window(Window::new("Parts", window).size(600.0, 420.0)));
+    for (part, key) in [("Medium", Key::ArrowDown), ("Grid", Key::ArrowRight)] {
+        // Keys were used last, and the field has the focus.
+        let field = driver.ids().into_iter().find(|id| {
+            let snapshot = driver.snapshot(*id);
+            snapshot.is_some_and(|s| s.kind == WidgetKind::TextInput)
+        });
+        driver.perform(field.expect("the field"), NativeAction::Focus);
+        driver.key(Key::Tab, Modifiers::NONE);
+        driver.key(Key::Tab, Modifiers::SHIFT);
+        driver.pump(SETTLE);
+        assert_eq!(driver.focus(), field, "{part}");
+        assert!(driver.ring().is_some(), "{part}: Tab");
+        let id = find(&driver, part).expect("the part");
+        let r = driver.in_window(id);
+        driver.click((r.x + r.width / 2.0, r.y + r.height / 2.0));
+        driver.pump(SETTLE);
+        let on = driver.focus();
+        assert!(on.is_some() && on != field, "{part}: clicked, {on:?}");
+        assert_eq!(driver.ring(), None, "{part}: clicked");
+        driver.key(key, Modifiers::NONE);
+        driver.pump(SETTLE);
+        assert_eq!(driver.focus(), on, "{part}: {key:?}");
+        assert!(driver.ring().is_some(), "{part}: {key:?}");
     }
 }
 

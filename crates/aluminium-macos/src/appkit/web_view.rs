@@ -28,6 +28,8 @@ use super::widget::{NativeWidget, WidgetEntry};
 pub(super) struct WebView {
     web: aluminium_apple_web::WebView,
     _ui: Retained<WebUiDelegate>,
+    /// The page has its keys before the app (`Prop::WebKeys`).
+    pub(super) page_first: bool,
 }
 
 impl Deref for WebView {
@@ -178,7 +180,11 @@ pub(super) fn create_web_view(
     unsafe {
         web.view.setUIDelegate(Some(ProtocolObject::from_ref(&*ui)));
     }
-    NativeWidget::WebView(Box::new(WebView { web, _ui: ui }))
+    NativeWidget::WebView(Box::new(WebView {
+        web,
+        _ui: ui,
+        page_first: false,
+    }))
 }
 
 /// Apply a prop that concerns web views.
@@ -189,6 +195,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
     match prop {
         Prop::Url(url) => web.load(&url),
         Prop::MaxRestarts(max) => web.set_max_restarts(max),
+        Prop::WebKeys(keys) => web.page_first = keys.page_first(),
         _ => {}
     }
 }

@@ -225,9 +225,9 @@ pub(super) fn pump(shared: &Rc<Shared>) {
                     continue;
                 }
                 Queued::Key(key) => {
-                    if let Some((window, escape)) = key.of_page(shared) {
+                    if let Some((window, stroke)) = key.of_page(shared) {
                         drop(pages_key.take());
-                        pages_key = Some(KeyPress::begin(shared, window, escape));
+                        pages_key = Some(KeyPress::of_page(shared, window, stroke));
                     }
                     super::keyboard::take_up(shared, &*content, key);
                     continue;

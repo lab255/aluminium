@@ -304,6 +304,7 @@ pub(super) fn win32() -> Capabilities {
     Capabilities {
         accessibility_range: true,
         accessibility_actions: true,
+        web_view_keys: true,
         shape_gradients: true,
         symbol_images: true,
         overlay_scroll_bars: true,

@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use aluminium_core::protocol::{Key, Modifiers, WidgetId};
 
-use super::line::Shell;
+use super::line::{Shell, Stroke};
 use super::procs::{guarded, panicked};
 use super::web_view::{self, hosts, Answered, Controller, PageHost, WebViews};
 use super::Win32Content;
@@ -33,13 +33,13 @@ use webview2_com::{
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{GetLastError, E_POINTER, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VIRTUAL_KEY};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetAncestor, GetClientRect, GetWindowLongPtrW, IsChild, IsWindowVisible,
-    KillTimer, RegisterClassW, SetTimer, SetWindowLongPtrW, CREATESTRUCTW, GA_ROOT, GWLP_USERDATA,
-    MSG, WINDOW_STYLE, WM_GETOBJECT, WM_KEYDOWN, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_SETFOCUS,
-    WM_SHOWWINDOW, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
-    WS_TABSTOP, WS_VISIBLE,
+    KillTimer, PostMessageW, RegisterClassW, SetTimer, SetWindowLongPtrW, CREATESTRUCTW, GA_ROOT,
+    GWLP_USERDATA, MSG, SC_CLOSE, WINDOW_STYLE, WM_GETOBJECT, WM_KEYDOWN, WM_MOVE, WM_NCCREATE,
+    WM_NCDESTROY, WM_SETFOCUS, WM_SHOWWINDOW, WM_SIZE, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER,
+    WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_TABSTOP, WS_VISIBLE,
 };
 
 /// The host window's class.
@@ -409,6 +409,22 @@ fn beside(shared: &Rc<Win32Content>, id: WidgetId, previous: bool) -> Option<HWN
     super::widget_keys::next_stop(shared, root, host.hwnd, previous)
 }
 
+/// Alt+F4, which the window of the page of `id` gets, as from any control. Left
+/// to the page, it would close nothing if that cancels it.
+fn closes(shared: &Rc<Win32Content>, id: WidgetId, key: Key, modifiers: Modifiers) -> bool {
+    let host = hosts(shared).into_iter().find(|h| h.0 == id);
+    let Some((_, host, _)) = host.filter(|_| key == Key::F(4) && modifiers == Modifiers::ALT)
+    else {
+        return false;
+    };
+    // SAFETY: a plain query, and a message to a live window of this thread.
+    unsafe {
+        let root = GetAncestor(host.hwnd, GA_ROOT);
+        let close = WPARAM(SC_CLOSE as usize);
+        PostMessageW(Some(root), WM_SYSCOMMAND, close, LPARAM(0)).is_ok()
+    }
+}
+
 /// The turn of a key for the page of `id` that is for nothing else
 /// ([`Shell::page_key`](super::line::Shell::page_key)): F6 leaves it.
 pub(super) fn untaken(shared: &Rc<Win32Content>, id: WidgetId, key: Key, modifiers: Modifiers) {
@@ -436,10 +452,16 @@ fn lost_focus(shared: &Rc<Win32Content>, _id: WidgetId) {
 fn key(shared: &Rc<Win32Content>, id: WidgetId, args: ICoreWebView2AcceleratorKeyPressedEventArgs) {
     let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
     let mut number = 0u32;
+    let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
     // SAFETY: out-parameters of a live event's arguments.
     let read = unsafe {
         args.KeyEventKind(&mut kind)
             .and(args.VirtualKey(&mut number))
+            .and(args.PhysicalKeyStatus(&mut status))
+    };
+    let stroke = Stroke {
+        key: VIRTUAL_KEY(number as u16),
+        repeated: status.WasKeyDown.as_bool(),
     };
     let message = match kind {
         COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN => WM_KEYDOWN,
@@ -458,7 +480,9 @@ fn key(shared: &Rc<Win32Content>, id: WidgetId, args: ICoreWebView2AcceleratorKe
     if let (Ok(()), Some((key, modifiers)), Some(window)) = (read, pressed, window) {
         let leaves =
             next_part(key, modifiers).is_some_and(|back| beside(shared, id, back).is_some());
-        if (shared.shell).page_key(window, id, (key, modifiers), leaves) {
+        let apps = !web_view::is_pages(&**shared, id, key, modifiers)
+            && (shared.shell).page_key(window, id, (key, modifiers), stroke, leaves);
+        if apps || closes(shared, id, key, modifiers) {
             // SAFETY: as above.
             let _ = unsafe { args.SetHandled(true) };
         }

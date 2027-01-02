@@ -287,7 +287,6 @@ fn create(
     let covered = content.me.clone();
     let came = content.me.clone();
     let placed = content.me.clone();
-    let pressing = content.me.clone();
     let (there, inside) = (content.me.clone(), content.me.clone());
     let keyboard = content.me.clone();
     let shell = content.shell.clone();
@@ -318,10 +317,6 @@ fn create(
         .when_placed(move |args| {
             let content = placed.upgrade()?;
             super::pointer::on_screen(&content, window, args)
-        })
-        .when_press_held(move || {
-            let content = pressing.upgrade();
-            content.is_some_and(|content| super::pointer::is_held(&content, window))
         })
         .when_pointer_free(move || !shell.has_menu())
         .when_there(move || {
@@ -406,8 +401,8 @@ fn create(
     unsettle(content, &widget);
     // Before it is in the tree: a control takes its template there, with what
     // it has been told by then.
-    let (page, props): (Vec<_>, Vec<_>) =
-        (props.into_iter()).partition(|prop| matches!(prop, Prop::Url(_) | Prop::MaxRestarts(_)));
+    let (page, props): (Vec<_>, Vec<_>) = (props.into_iter())
+        .partition(|prop| matches!(prop, Prop::Url(_) | Prop::MaxRestarts(_) | Prop::WebKeys(_)));
     for prop in props {
         set_prop(content, &widget, prop)?;
     }
@@ -568,6 +563,9 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
         }
         Prop::MaxRestarts(max) if widget.kind == WidgetKind::WebView => {
             web_view::set_max_restarts(&content.me(), widget.id, max);
+        }
+        Prop::WebKeys(keys) if widget.kind == WidgetKind::WebView => {
+            web_view::set_keys(&content.me(), widget.id, keys);
         }
         // A text field keeps its own, as the contract says.
         Prop::ContextMenu(_)

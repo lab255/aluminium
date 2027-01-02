@@ -643,6 +643,7 @@ pub fn headless_capabilities() -> Capabilities {
         shape_gradients: true,
         accessibility_range: true,
         accessibility_actions: true,
+        web_view_keys: true,
         ..Capabilities::default()
     }
 }

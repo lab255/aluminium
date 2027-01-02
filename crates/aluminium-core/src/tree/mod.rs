@@ -245,7 +245,12 @@ pub(crate) use store::{moves_focus, TextOutcome, Tree};
 /// Version 35 (wave 7): whether a surface has a focus ring. `Prop::FocusRing`
 /// (`Platform`, the default, `Shown` or `Hidden`) is new in the backend
 /// protocol, and the kinds `Surface`, `List` and `Sidebar` take `focusRing`.
-pub const PROTOCOL_VERSION: u32 = 35;
+///
+/// Version 36 (wave 7): who gets a key first in a web view's page.
+/// `Prop::WebKeys` (`AppFirst`, the default, or `PageFirst`) and
+/// `Capabilities::web_view_keys` are new in the backend protocol, and the kind
+/// `WebView` takes `keys`.
+pub const PROTOCOL_VERSION: u32 = 36;
 
 /// Names a batch of an ops client ([`Op::Batch`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

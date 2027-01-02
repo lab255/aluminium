@@ -6,8 +6,8 @@ use aluminium_core::components::shell::{AlertAction, Dialog};
 use aluminium_core::headless::{headless_capabilities, HeadlessUi};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
-    ButtonRole, Event, Key, MenuRole, Modifiers, Mutation, WidgetId, WidgetKind, WindowControls,
-    WindowId, WindowPlacement,
+    ButtonRole, Event, Key, MenuRole, Modifiers, Mutation, Prop, WidgetId, WidgetKind,
+    WindowControls, WindowId, WindowPlacement,
 };
 use aluminium_core::runtime::{on_close_requested, request_quit, CloseDecision, WindowHandle};
 use aluminium_core::UiCore;
@@ -443,6 +443,41 @@ fn without_the_capability_a_web_view_gets_no_restarts_and_no_reload() {
     assert_eq!(ui.widgets[&web].chrome.reloads, 0);
 }
 
+/// Who has a page's keys first is sent only if it is the page, and only to a
+/// backend that can do it.
+#[test]
+fn a_page_has_its_keys_first_only_if_the_app_says_so() {
+    let first = |keys: Option<WebKeys>, can: bool| {
+        let app = App::new().window(Window::new("w", move || {
+            let web = WebView::new("https://example.com/");
+            match keys {
+                Some(keys) => web.keys(keys).into(),
+                None => web.into(),
+            }
+        }));
+        let core = UiCore::new(app);
+        let mut caps = headless_capabilities();
+        caps.web_view_keys = can;
+        core.set_capabilities(caps);
+        let sent = core.init().into_iter().flat_map(|m| match m {
+            Mutation::Create { props, .. } => props,
+            Mutation::SetProp { prop, .. } => vec![prop],
+            _ => vec![],
+        });
+        let keys = sent.filter_map(|prop| match prop {
+            Prop::WebKeys(keys) => Some(keys),
+            _ => None,
+        });
+        keys.collect::<Vec<_>>()
+    };
+    for can in [true, false] {
+        assert_eq!(first(None, can), []);
+        assert_eq!(first(Some(WebKeys::AppFirst), can), []);
+    }
+    assert_eq!(first(Some(WebKeys::PageFirst), true), [WebKeys::PageFirst]);
+    assert_eq!(first(Some(WebKeys::PageFirst), false), []);
+}
+
 // ---- the standard menu bar ------------------------------------------------------
 
 #[test]
@@ -577,6 +612,101 @@ fn a_themed_stepped_slider_keeps_its_steps() {
         );
         assert_eq!(value.get(), 3.0);
     }
+}
+
+/// A themed slider with one value only says so, and nothing moves it.
+#[test]
+fn a_themed_slider_with_one_value_stays_there() {
+    for step in [None, Some(1.0)] {
+        let heard = Rc::new(Cell::new(0));
+        let h = heard.clone();
+        let mut ui = HeadlessUi::new(App::new().window(Window::new("w", move || {
+            let h = h.clone();
+            let slider = Slider::new(5.0, 5.0)
+                .value(|| 5.0)
+                .on_change(move |_| h.set(h.get() + 1))
+                .control_style(ControlStyle::Themed)
+                .test_id("slider");
+            match step {
+                Some(step) => slider.step(step).into(),
+                None => slider.into(),
+            }
+        })));
+        let slider = ui.find_by_test_id("slider").unwrap();
+        for asked in [4.0, 5.0, 6.0, 100.0] {
+            ui.adjust_accessibility(slider, asked);
+        }
+        assert_eq!(heard.get(), 0, "{step:?}");
+        let range = ui.widgets[&slider].wave6.range.clone().unwrap();
+        assert_eq!((range.value, range.min, range.max), (5.0, 5.0, 5.0));
+        assert!(range.step.is_finite(), "{range:?}");
+    }
+}
+
+/// A themed slider's value from assistive technology: a step away it goes as an
+/// arrow key does, else to the nearest, and the app hears of it once.
+#[test]
+fn assistive_technology_steps_a_themed_slider_as_a_key_does() {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let (value, enabled) = (signal(45.0), signal(true));
+    let h = heard.clone();
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("w", move || {
+        let h = h.clone();
+        Slider::new(0.0, 100.0)
+            .step(30.0)
+            .value(move || value.get())
+            .on_change(move |v| {
+                h.borrow_mut().push(v);
+                value.set(v);
+            })
+            .enabled(move || enabled.get())
+            .width(200.0)
+            .control_style(ControlStyle::Themed)
+            .test_id("slider")
+            .into()
+    })));
+    let slider = ui.find_by_test_id("slider").unwrap();
+    let told = || std::mem::take(&mut *heard.borrow_mut());
+    for (from, asked, to) in [
+        // From what the app set between two steps, as from a step.
+        (45.0, 75.0, 60.0),
+        (45.0, 15.0, 30.0),
+        (30.0, 60.0, 60.0),
+        // A little off, as a platform's own arithmetic has it.
+        (30.0, 61.5, 60.0),
+        // Both ends, and back.
+        (90.0, 120.0, 100.0),
+        (100.0, 70.0, 90.0),
+        (5.0, -25.0, 0.0),
+        (80.0, 100.0, 100.0),
+        // No step: the nearest.
+        (0.0, 74.0, 60.0),
+        (0.0, 100.0, 100.0),
+    ] {
+        value.set(from);
+        ui.adjust_accessibility(slider, asked);
+        assert_eq!(told(), [to], "{from}, asked for {asked}");
+        assert_eq!(value.get(), to);
+    }
+    value.set(30.0);
+    ui.adjust_accessibility(slider, 29.0);
+    assert!(told().is_empty(), "it is there");
+
+    // While the user holds it the value is set, and the press goes on.
+    let frame = ui.absolute_frame(slider);
+    let (x, y) = (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
+    ui.pointer_down(W, x, y, PointerButton::Primary);
+    assert_eq!(told(), [60.0]);
+    ui.adjust_accessibility(slider, 90.0);
+    assert_eq!(told(), [90.0]);
+    ui.pointer_move(W, x + 1.0, y);
+    assert_eq!(told(), [60.0], "the pointer has it still");
+    ui.pointer_up(W, x + 1.0, y, PointerButton::Primary);
+    assert!(told().is_empty());
+
+    enabled.set(false);
+    ui.adjust_accessibility(slider, 90.0);
+    assert!(told().is_empty(), "disabled");
 }
 
 /// Steps that are no numbers, and steps that do not add up exactly.

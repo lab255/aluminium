@@ -68,6 +68,7 @@ const EXEMPT_PROPS: &[(&str, &str)] = &[
     ("SplitAutosave", "ui.SplitView has it (a composite)"),
     ("Url", "ui.WebView has it (a composite)"),
     ("MaxRestarts", "ui.WebView has it (a composite)"),
+    ("WebKeys", "ui.WebView has it (a composite)"),
     ("MaxLines", "ui.LogView has it (a composite)"),
     ("FollowTail", "ui.LogView has it (a composite)"),
     // The fallback for a backend without the capability is builder-layer

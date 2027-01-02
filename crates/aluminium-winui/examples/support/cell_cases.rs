@@ -22,6 +22,9 @@ use crate::compose_text::{Draft, Service};
 
 static SENDER: Mutex<Option<CellGridSender>> = Mutex::new(None);
 
+/// What shows has stood still for this long: the wheel's way is over by then.
+const STANDS: Duration = Duration::from_millis(500);
+
 fn sender() -> CellGridSender {
     SENDER.lock().unwrap().clone().unwrap()
 }
@@ -84,10 +87,15 @@ impl Driver {
     fn rows_are_right(&self, what: &str) -> Vec<(usize, usize)> {
         self.away();
         let mut strip = Vec::new();
+        let mut since = Instant::now();
         let good = wait(|| {
             let now = self.strip();
-            let stands = now == strip;
+            if now != strip {
+                since = Instant::now();
+            }
             strip = now;
+            // Two looks alike are not enough: a slow frame of the wheel's way is one.
+            let stands = since.elapsed() >= STANDS;
             let mut lines = strip.clone();
             lines.retain(|run| run.0 != usize::MAX);
             let whole = &lines[1.min(lines.len())..];

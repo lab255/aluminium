@@ -234,6 +234,7 @@ debug; ignore in release).
 | `Selected`      | Select, RadioGroup                  | Must not fire `SelectionChanged`; see the select rules below. |
 | `Step`          | NumberInput, Slider                 | NumberInput: arrow-click increment; `1.0` when never applied. Slider: see the slider rules below; `0.0` (every value) when never applied. Must not fire `ValueChanged`. |
 | `MaxRestarts`   | WebView                             | How often in a row a page whose process ended is loaded again; `3` when never applied. See [Web views](#web-views). |
+| `WebKeys`       | WebView                             | Who gets a key first that is pressed in the page (`WebKeys`): `AppFirst` (also when never applied, and for a value the backend does not know) or `PageFirst`. Takes effect from the next key, and the page stays. Needs `web_view_keys`. See [Web views](#web-views). |
 | `ScrollBars`    | Scroll, TextArea                    | `Auto` (the platform's; Fluent's overlay bars on Windows), `Overlay` or `Classic` (a bar in a gutter of its own); `Auto` when never applied, and for a value the backend does not know. A backend that cannot draw both may treat every value as `Auto`. A measurer reports the gutter per value (`TextMeasurer::scrollbar_inset_for`). Win32 decides a text area's at creation. |
 | `TextTabKey`    | TextArea                            | What Tab does: `MovesFocus` (also when never applied, and for a value the backend does not know) or `InsertsTab`. The rule is `TextTabKey::press`; see [Focus and keyboard](#focus-and-keyboard). |
 | `FocusRing`     | Surface                             | Whether it has a focus ring (`FocusRingVisibility`): `Platform` (also when never applied, and for a value the backend does not know), `Shown` or `Hidden`. See [Focus and keyboard](#focus-and-keyboard). |
@@ -2189,16 +2190,21 @@ Win32 backend relies on that. For tables, lists, scroll views, text areas, open 
 and alerts drawn in the window it asks for the
 pulls in the directions that there is more in (`fingers.rs`): Windows then sends
 either the pull, with its swing, or the mouse messages once the finger has shown
-that it is none. A native slider, a log view, a split view's divider, a web
+that it is none. So a finger drags the divider of a split view, a surface, also where
+the page round it scrolls up and down. A native slider, a log view, a web
 view, a cell grid and a scroll indicator keep the finger, and a text area a pull
 sideways, which selects. One that shows all its lines leaves a pull up or down to what
 is round it. Known limit: where that scrolls, a finger that goes straight down in such a
 text area does not select from line to line. A double tap still selects a word, a pull
 sideways in its line, and the mouse and Shift with the arrow keys across lines. The open
 choices of a native `Select` scroll by a finger too, by whole choices, if there are more
-than the list shows; a pull chooses nothing and leaves the list open, and a tap that ends
-a swing chooses nothing (`select_list.rs`). Choices that are all in view leave the finger
-to Windows, which chooses where it lifts. A Mac has no touch screen.
+than the list shows; a pull chooses nothing and leaves the list open (`select_list.rs`). Choices that are all in view leave the finger
+to Windows, which chooses where it lifts. A finger that lands on what still swings, or on
+something inside that, only ends the swing: no `Down` is told of it, nothing is pressed,
+chosen or opened, and it may pull on from there. What does not swing takes it as always: a
+pane beside, the page round an inner one, a table's header, an alert's buttons under its
+text. The mouse and a pen press during a swing as at rest (`pan.rs`). A Mac has no touch
+screen.
 
 `Prop::Cursor(CursorKind)` sets the cursor shown while the pointer is over
 the widget (any kind), and during a capture by it. `CursorKind::Default`
@@ -2911,6 +2917,22 @@ Without it, the core shows the URL as a label.
     Command shortcuts that do not edit come before the page there. The page
     gets all else first, Escape, Return and Control shortcuts too, and if it
     does not cancel the key or use it in a field, steps 3 and 4 follow.
+  * The rules so far are `WebKeys::AppFirst`. With `Prop::WebKeys` as
+    `PageFirst` the page has every key before the app, but for F6, which leaves
+    it by the rule above; an app's shortcut with F6 still comes first. What a
+    page leaves unused goes on to steps 3 and 4, once, where the engine gives it
+    back: on macOS, and on GTK, where the same event comes again. It is nobody's
+    if the page has lost the focus by then, or a modal surface has come or gone.
+    WebView2 gives back none of the app's keys, so on Windows its shortcuts,
+    button roles and the letters of the menu bar do nothing while such a page has
+    the focus. F10 alone reaches the menu bar of a Win32 window if the page leaves
+    it unused, as the browser's own window passes it on; in a WinUI window it
+    does not.
+    The system's own keys are not the app's and not meant here.
+  * Alt+F4 is never the page's on Windows, whoever has its keys first: the window
+    is asked to close, once, also if the page cancels every key. Only an enabled
+    command of the app's with that shortcut has it first, and not under
+    `PageFirst`.
 * Failures, `MaxRestarts` and `ReloadWebView` require `web_view_failures`.
   Without it the core sends neither, and `WebViewHandle::reload` returns
   `false`.
@@ -3536,6 +3558,7 @@ Aluminium sends; what is spoken, and when, is up to the screen reader.
 | `web_navigation_downloads` | Convert a navigation to a download. |
 | `web_download_export` | Present a platform export flow for a download. |
 | `web_view_failures` | `WebViewLoadFailed`, `Prop::MaxRestarts`, `ReloadWebView`. |
+| `web_view_keys` | `Prop::WebKeys`. Off on iPad, where the core warns once and sends nothing. |
 | `standard_menu_bar` | `SetStandardMenuBar`. |
 | `slider_step` | `Prop::Step` on a `Slider`. |
 | `status_item_popover` | A window placed at `WindowPlacement::StatusItem` is shown as the item's popover panel ([Status item popovers](#status-item-popovers)). Without it, a small ordinary window near the item. |
@@ -3605,7 +3628,8 @@ Version 31 (WS-7M) adds `Event::WebDownloadsMissed`.
 Version 32 adds the capability `native_controls_preferred`.
 Version 33 (ROW-1) adds `Prop::AccessibilityActions` and
 `Event::AccessibilityAction`, and version 34 (ROW-2) `Event::RowPressed`.
-Version 35 adds `Prop::FocusRing`.
+Version 35 adds `Prop::FocusRing`, and version 36 `Prop::WebKeys` and the
+capability `web_view_keys`.
 A message with any other version is refused
 with a version error.
 
@@ -4000,6 +4024,9 @@ limits, step and spoken text, and makes it adjustable. A client that sets or ste
 read back is the app's next `AccessibilityRange`.
 
 * A disabled surface, and one behind a blocking alert, refuses: no event.
+* The core's drawn sliders have one, in place of `Value` and `Range`. A surface
+  with the `Slider` role that has only those two can be read, and not set: a
+  backend makes no press of a value it is asked for.
 * Where the backend has no `split_views`, also on a surface with the
   `Separator` role: the divider of a split view that the core composes. UI
   Automation has one with a range as a `Thumb` with `RangeValue`, as W3C maps a

@@ -247,7 +247,14 @@ impl WinUiContent {
             true => FocusState::Keyboard,
             false => FocusState::Programmatic,
         };
-        widget.focus(&self.shell, state).unwrap_or(Focused::Moved)
+        let focused = widget.focus(&self.shell, state).unwrap_or(Focused::Moved);
+        // XAML scrolls to it only after Tab. A press keeps what it is on under
+        // the pointer.
+        if focused == Focused::Moved && !pointer::holds(self, &widget) {
+            let (id, part, moved) = (widget.id, None, Vec::new());
+            self.report(self.show(Wish { id, part, moved }));
+        }
+        focused
     }
 
     fn start(shell: Shell, measuring: Measuring) -> Result<Rc<dyn Content>, AluError> {
@@ -457,6 +464,7 @@ impl Content for WinUiContent {
         let mut c = declared(offered);
         c.web_view = web_view::runtime_available();
         c.web_view_failures = c.web_view;
+        c.web_view_keys = c.web_view;
         c
     }
 
@@ -739,7 +747,10 @@ impl Content for WinUiContent {
             if let Some(window) = window.filter(|_| alt_alone) {
                 // In an open drop-down it is that one's, and elsewhere it is
                 // the window's anyway.
-                if matches!(self.focus_in(window), Inside::Widget(_)) {
+                // A page that has its keys first has this one too.
+                let (bar, with) = (Key::F(10), Modifiers::NONE);
+                let ours = |id| !web_view::is_pages(self, id, bar, with);
+                if matches!(self.focus_in(window), Inside::Widget(id) if ours(id)) {
                     if let Some(window) = self.window(window) {
                         menu_keys::menu_bar(window.hwnd);
                     }
@@ -790,7 +801,8 @@ impl Content for WinUiContent {
                     (self.shell).emit_key(window, id, Some(down), key, modifiers, rest);
                     return Offered::Used;
                 }
-                let of_page = widget.kind == WidgetKind::WebView && page_owns(key, modifiers);
+                let of_page = widget.kind == WidgetKind::WebView
+                    && (page_owns(key, modifiers) || web_view::is_pages(self, id, key, modifiers));
                 if of_page || widgets::owns_return(widget.kind, key, modifiers) {
                     return Offered::Pass { walk: true };
                 }
@@ -905,7 +917,12 @@ impl Content for WinUiContent {
                 return true;
             }
         }
-        if page.is_some() && self.menu_keys.page_key(window.hwnd) {
+        let (bar, with) = (Key::F(10), Modifiers::NONE);
+        let silent = page.is_some_and(|page| match web_view::is_pages(self, page.id, bar, with) {
+            true => self.menu_keys.page_first(),
+            false => self.menu_keys.page_key(window.hwnd),
+        });
+        if silent {
             // The page has the key and not the character, which it would type.
             // SAFETY: a message of this thread's queue.
             unsafe { DispatchMessageW(msg) };

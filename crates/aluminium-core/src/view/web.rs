@@ -3,7 +3,7 @@
 use super::{
     Column, Element, ElementBuilder, ElementKind, IntoReactive, Scroll, Text, View, ViewNode,
 };
-use crate::protocol::{NavigationRequest, Prop, WebViewFailure};
+use crate::protocol::{NavigationRequest, Prop, WebKeys, WebViewFailure};
 use crate::reactive::signal;
 use crate::runtime::{held, FocusHandle};
 #[allow(unused_imports)]
@@ -196,6 +196,41 @@ impl WebView {
         ) {
             self.el.props.retain(|p| !matches!(p, Prop::MaxRestarts(_)));
             self.el.push_static_prop(Prop::MaxRestarts(restarts));
+        }
+        self
+    }
+
+    /// Who gets a key first that is pressed in the page: the app
+    /// ([`WebKeys::AppFirst`], the default), so that its shortcuts work there,
+    /// or the page ([`WebKeys::PageFirst`]), for one that is an app itself. What
+    /// one types or edits with is the page's either way, and F6, which leaves
+    /// the page, is not.
+    ///
+    /// What a page that is first does to the app's shortcuts while it has the
+    /// focus:
+    ///
+    /// * **Windows:** all of them stop working there, also those that the page has
+    ///   no use for: the shortcuts of menus and buttons, a `Cancel` button's
+    ///   Escape, the standard Ctrl+W and Ctrl+Q, and Alt and the letters of the
+    ///   menu bar. WebView2 does not say whether a page used a key. F10 reaches
+    ///   the menu bar if the page leaves it unused, but not in the WinUI preview.
+    ///   Once F6 has led out of the page all of them work again.
+    /// * **macOS and Linux:** those stop working that the page uses, which is to
+    ///   say cancels (`preventDefault`) or edits with. The app gets the others
+    ///   after the page.
+    ///
+    /// Needs [`Capabilities::web_view_keys`](crate::Capabilities::web_view_keys),
+    /// which iPad does not have; without it the core warns once and the platform
+    /// decides.
+    pub fn keys(mut self, keys: WebKeys) -> Self {
+        // To ask for the default is to ask for nothing.
+        let asked = keys != WebKeys::default();
+        if !asked || super::chrome::supports(|c| c.web_view_keys, "web_view_keys", "a page's keys")
+        {
+            self.el.props.retain(|p| !matches!(p, Prop::WebKeys(_)));
+            if asked {
+                self.el.push_static_prop(Prop::WebKeys(keys));
+            }
         }
         self
     }
