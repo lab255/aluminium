@@ -14,6 +14,7 @@ use super::widgets::{self, Widget};
 use super::windows::Inside;
 use super::{pointer, WinUiContent};
 use crate::bindings::UIElement;
+use crate::kinds::table::finger::Touch;
 use crate::kinds::table::plan::Dress;
 use crate::kinds::table::{Host, Table};
 use crate::xaml::Result;
@@ -38,6 +39,7 @@ pub(super) fn add(content: &WinUiContent, id: WidgetId, table: &Table) {
     content.tables.ids.borrow_mut().push(id);
     let shell = content.shell.clone();
     let (of, me, asks) = (content.me.clone(), content.me.clone(), content.me.clone());
+    let ends = content.me.clone();
     table.in_content(Host {
         measure: content.measurer.clone(),
         later: Box::new(move || shell.later()),
@@ -59,7 +61,26 @@ pub(super) fn add(content: &WinUiContent, id: WidgetId, table: &Table) {
             pointer::at(&content, table.window, at).is_some_and(|on| on.id == id)
         }),
         after: Box::new(move || after(&*me.upgrade()?, id)),
+        end_presses: Box::new(move || {
+            if let Some(content) = ends.upgrade() {
+                end_presses_in(&content, id);
+            }
+        }),
     });
+}
+
+/// The presses that surfaces and shapes in the cells of table `id` have are over.
+fn end_presses_in(content: &WinUiContent, id: WidgetId) {
+    let Some(table) = content.widget(id) else {
+        return;
+    };
+    for (_, widget) in content.widgets_in(table.window) {
+        let is_held = widget.control.pointer().is_some_and(|p| p.is_held());
+        let is_in = || widgets::cell_around(content, &widget).is_some_and(|cell| cell.table == id);
+        if is_held && is_in() {
+            widget.control.cancel(false);
+        }
+    }
 }
 
 /// What Tab comes to after table `id` and all that is in it: the next widget, or the
@@ -129,10 +150,52 @@ pub(super) fn pressed(content: &WinUiContent, window: WindowId, at: (f32, f32)) 
     }
 }
 
-/// The pointer let go of all that it had.
-pub(super) fn released(content: &WinUiContent) {
+/// A finger came down in `window`: the table under it may scroll with it, also from a
+/// control in a cell, but for one that it slides.
+pub(super) fn finger_down(content: &WinUiContent, window: WindowId, touch: Touch) {
+    if content.tables.ids.borrow().is_empty() {
+        return;
+    }
+    let Some(on) = pointer::at(content, window, touch.at) else {
+        return;
+    };
+    let cell = widgets::cell_around(content, &on).filter(|_| on.control.as_table().is_none());
+    let widget = match cell {
+        Some(cell) => content.widget(cell.table),
+        None => Some(on.clone()),
+    };
+    let Some(widget) = widget else { return };
+    let Some(table) = widget.control.as_table() else {
+        return;
+    };
+    let frame = widgets::in_window(content, &widget);
+    let at = (touch.at.0 - frame.x, touch.at.1 - frame.y);
+    // The header has its fingers as it has the mouse.
+    let is_head = || table.is_in_head((at.0.into(), at.1.into()));
+    let stays = on.kind == WidgetKind::Slider || cell.is_none() && is_head();
+    table.finger_down(Touch { at, ..touch }, cell.is_some(), stays);
+}
+
+pub(super) fn finger_moved(content: &WinUiContent, window: WindowId, touch: Touch) {
+    let ids = content.tables.ids.borrow().clone();
+    for widget in ids.into_iter().filter_map(|id| content.widget(id)) {
+        if let (true, Some(table)) = (widget.window == window, widget.control.as_table()) {
+            let frame = widgets::in_window(content, &widget);
+            let at = (touch.at.0 - frame.x, touch.at.1 - frame.y);
+            content.report(table.finger_moved(Touch { at, ..touch }, None));
+        }
+    }
+}
+
+/// The pointer let go of all that it had, or it is `lost`.
+pub(super) fn released(content: &WinUiContent, lost: bool) {
     let ids = content.tables.ids.borrow().clone();
     for id in ids {
+        if let Some(widget) = content.widget(id) {
+            if let Some(table) = widget.control.as_table() {
+                table.finger_up(lost);
+            }
+        }
         let ended = content.tables.drags.borrow_mut().end_in(id);
         for event in ended {
             content.shell.emit(event);

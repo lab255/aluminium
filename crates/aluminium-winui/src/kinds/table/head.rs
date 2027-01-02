@@ -35,7 +35,7 @@ impl Table {
         header_at(&state, at.0).filter(|_| is_in)
     }
 
-    pub(super) fn is_in_head(&self, (_, y): (f64, f64)) -> bool {
+    pub(crate) fn is_in_head(&self, (_, y): (f64, f64)) -> bool {
         (0.0..self.header()).contains(&y)
     }
 

@@ -30,6 +30,7 @@ use crate::bindings::{
     XamlSourceFocusNavigationReason,
 };
 use crate::handler;
+use crate::kinds::table::finger::Touch;
 use crate::xaml::host::{navigate, Island};
 use crate::xaml::{usable, Result};
 
@@ -39,7 +40,7 @@ pub(super) struct Window {
     _pointer: [EventRevoker; 7],
     _key: EventRevoker,
     /// Of the pointer, whoever takes it.
-    _any: [EventRevoker; 3],
+    _any: [EventRevoker; 4],
     pub(super) id: WindowId,
     root: Panel,
     /// The widgets are on this one, which has all of the root.
@@ -115,6 +116,7 @@ impl Window {
         let source = InputPointerSource::GetForIsland(&island_of)?;
         let of = content.clone();
         let any_press = source.PointerPressed(handler!(move |args: PointerEventArgs| {
+            crate::COUNTS[0].fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if let Some(of) = of.upgrade() {
                 of.menu_keys.pressed();
                 of.shell.pressed(id);
@@ -122,18 +124,29 @@ impl Window {
                 if let Ok(at) = at {
                     tables::pressed(&of, id, (at.x, at.y));
                 }
+                if let Ok(Some(touch)) = touch(args) {
+                    tables::finger_down(&of, id, touch);
+                }
+            }
+        }))?;
+        let of = content.clone();
+        let any_move = source.PointerMoved(handler!(move |args: PointerEventArgs| {
+            if let (Some(of), Ok(Some(touch))) = (of.upgrade(), touch(args)) {
+                tables::finger_moved(&of, id, touch);
             }
         }))?;
         let of = content.clone();
         let any_release = source.PointerReleased(handler!(move || {
+            crate::COUNTS[1].fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if let Some(of) = of.upgrade() {
-                tables::released(&of);
+                tables::released(&of, false);
             }
         }))?;
         let of = content.clone();
         let any_loss = source.PointerCaptureLost(handler!(move || {
+            crate::COUNTS[2].fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if let Some(of) = of.upgrade() {
-                tables::released(&of);
+                tables::released(&of, true);
             }
         }))?;
         let of = content.clone();
@@ -150,6 +163,7 @@ impl Window {
         }))?;
         let of = content.clone();
         let tap = ui.Tapped(handler!(move |args: TappedRoutedEventArgs| {
+            crate::COUNTS[3].fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let args = args.cast::<ITappedRoutedEventArgs>();
             if let (Some(of), Ok(args)) = (of.upgrade(), args) {
                 let _ = touched(
@@ -161,6 +175,7 @@ impl Window {
         }))?;
         let of = content.clone();
         let taps = ui.DoubleTapped(handler!(move |args: DoubleTappedRoutedEventArgs| {
+            crate::COUNTS[4].fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let args = args.cast::<IDoubleTappedRoutedEventArgs>();
             if let (Some(of), Ok(args)) = (of.upgrade(), args) {
                 let _ = touched(
@@ -196,7 +211,7 @@ impl Window {
             _take_focus: take_focus,
             _pointer: [pressed, moved, exited, asked, tapped, tap, taps],
             _key: key,
-            _any: [any_press, any_release, any_loss],
+            _any: [any_press, any_move, any_release, any_loss],
             id,
             root,
             list,
@@ -422,6 +437,20 @@ impl Window {
             false => Inside::Else,
         }
     }
+}
+
+/// The finger that `args` tell of, in its window. `None`: it is none.
+fn touch(args: &PointerEventArgs) -> Result<Option<Touch>> {
+    let point = args.CurrentPoint()?.cast::<IPointerPoint>()?;
+    if point.PointerDeviceType()? != PointerDeviceType::Touch {
+        return Ok(None);
+    }
+    let at = point.Position()?;
+    Ok(Some(Touch {
+        id: point.PointerId()?,
+        at: (at.x, at.y),
+        time: point.Timestamp()?,
+    }))
 }
 
 /// What comes of a tap if it was a finger's, which is its end then.

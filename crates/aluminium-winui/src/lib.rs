@@ -135,3 +135,7 @@ impl Backend for WinUiBackend {
         Err(AluError::Backend("WinUI runs on Windows only".into()))
     }
 }
+
+#[doc(hidden)]
+pub static COUNTS: [std::sync::atomic::AtomicUsize; 20] =
+    [const { std::sync::atomic::AtomicUsize::new(0) }; 20];

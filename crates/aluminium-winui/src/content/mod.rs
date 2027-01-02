@@ -683,6 +683,27 @@ impl Content for WinUiContent {
     /// ([`walk`](Content::walk)).
     fn offer(&self, window: Option<WindowId>, msg: &MSG, key: Option<(Key, Modifiers)>) -> Offered {
         keys::see(msg);
+        {
+            use std::sync::atomic::Ordering::SeqCst;
+            let of = match msg.message {
+                0x246 => Some(5),
+                0x247 => Some(6),
+                0x245 => Some(7),
+                WM_LBUTTONDOWN => Some(8),
+                _ => None,
+            };
+            if let Some(of) = of {
+                crate::COUNTS[of].fetch_add(1, SeqCst);
+                let mut info = ::windows::Win32::UI::Input::Pointer::POINTER_INFO::default();
+                let id = (msg.wParam.0 & 0xffff) as u32;
+                // SAFETY: a plain query.
+                let known =
+                    unsafe { ::windows::Win32::UI::Input::Pointer::GetPointerInfo(id, &mut info) };
+                if of < 7 && known.is_ok() {
+                    crate::COUNTS[of + 4].fetch_add(1, SeqCst);
+                }
+            }
+        }
         if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
             self.by_key.set(true);
             self.by_own_key.set(false);

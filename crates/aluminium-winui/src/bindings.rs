@@ -15357,6 +15357,38 @@ impl IInputPointerSource {
             ))
         }
     }
+    pub fn PointerMoved<F>(&self, handler: F) -> windows_core::Result<windows_core::EventRevoker>
+    where
+        F: Fn(windows_core::Ref<InputPointerSource>, windows_core::Ref<PointerEventArgs>)
+            + Send
+            + Sync
+            + 'static,
+    {
+        let handler: TypedEventHandler<InputPointerSource, PointerEventArgs> = {
+            let com = windows_core::imp::DelegateBox::<
+                TypedEventHandler<InputPointerSource, PointerEventArgs>,
+                F,
+            >::new(
+                &TypedEventHandlerBox::<InputPointerSource, PointerEventArgs, F>::VTABLE,
+                handler,
+            );
+            unsafe { core::mem::transmute(windows_core::imp::box_new(com)) }
+        };
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            let token__ = (windows_core::Interface::vtable(self).PointerMoved)(
+                windows_core::Interface::as_raw(self),
+                windows_core::Interface::as_raw(&handler),
+                &mut result__,
+            )
+            .map(|| result__)?;
+            Ok(windows_core::EventRevoker::new(
+                self.clone(),
+                token__,
+                windows_core::Interface::vtable(self).RemovePointerMoved,
+            ))
+        }
+    }
     pub fn PointerPressed<F>(&self, handler: F) -> windows_core::Result<windows_core::EventRevoker>
     where
         F: Fn(windows_core::Ref<InputPointerSource>, windows_core::Ref<PointerEventArgs>)
@@ -15439,8 +15471,13 @@ pub struct IInputPointerSource_Vtbl {
     RemovePointerEntered: usize,
     PointerExited: usize,
     RemovePointerExited: usize,
-    PointerMoved: usize,
-    RemovePointerMoved: usize,
+    pub PointerMoved: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut i64,
+    ) -> windows_core::HRESULT,
+    pub RemovePointerMoved:
+        unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
     pub PointerPressed: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         *mut core::ffi::c_void,
@@ -26031,6 +26068,25 @@ impl IUIElement {
             .ok()
         }
     }
+    pub fn ManipulationMode(&self) -> windows_core::Result<ManipulationModes> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).ManipulationMode)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn SetManipulationMode(&self, value: ManipulationModes) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetManipulationMode)(
+                windows_core::Interface::as_raw(self),
+                value,
+            )
+            .ok()
+        }
+    }
     pub fn ContextFlyout(&self) -> windows_core::Result<FlyoutBase> {
         unsafe {
             let mut result__ = core::mem::zeroed();
@@ -26976,8 +27032,14 @@ pub struct IUIElement_Vtbl {
     SetIsRightTapEnabled: usize,
     IsHoldingEnabled: usize,
     SetIsHoldingEnabled: usize,
-    ManipulationMode: usize,
-    SetManipulationMode: usize,
+    pub ManipulationMode: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut ManipulationModes,
+    ) -> windows_core::HRESULT,
+    pub SetManipulationMode: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        ManipulationModes,
+    ) -> windows_core::HRESULT,
     PointerCaptures: usize,
     pub ContextFlyout: unsafe extern "system" fn(
         *mut core::ffi::c_void,
@@ -27779,6 +27841,51 @@ pub struct IUIElementStatics_Vtbl {
     pub VisibilityProperty: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    UseLayoutRoundingProperty: usize,
+    TransitionsProperty: usize,
+    CacheModeProperty: usize,
+    IsTapEnabledProperty: usize,
+    IsDoubleTapEnabledProperty: usize,
+    CanDragProperty: usize,
+    IsRightTapEnabledProperty: usize,
+    IsHoldingEnabledProperty: usize,
+    ManipulationModeProperty: usize,
+    PointerCapturesProperty: usize,
+    ContextFlyoutProperty: usize,
+    CompositeModeProperty: usize,
+    LightsProperty: usize,
+    CanBeScrollAnchorProperty: usize,
+    ExitDisplayModeOnAccessKeyInvokedProperty: usize,
+    IsAccessKeyScopeProperty: usize,
+    AccessKeyScopeOwnerProperty: usize,
+    AccessKeyProperty: usize,
+    KeyTipPlacementModeProperty: usize,
+    KeyTipHorizontalOffsetProperty: usize,
+    KeyTipVerticalOffsetProperty: usize,
+    KeyTipTargetProperty: usize,
+    XYFocusKeyboardNavigationProperty: usize,
+    XYFocusUpNavigationStrategyProperty: usize,
+    XYFocusDownNavigationStrategyProperty: usize,
+    XYFocusLeftNavigationStrategyProperty: usize,
+    XYFocusRightNavigationStrategyProperty: usize,
+    KeyboardAcceleratorPlacementTargetProperty: usize,
+    KeyboardAcceleratorPlacementModeProperty: usize,
+    HighContrastAdjustmentProperty: usize,
+    TabFocusNavigationProperty: usize,
+    ShadowProperty: usize,
+    FocusStateProperty: usize,
+    UseSystemFocusVisualsProperty: usize,
+    XYFocusLeftProperty: usize,
+    XYFocusRightProperty: usize,
+    XYFocusUpProperty: usize,
+    XYFocusDownProperty: usize,
+    IsTabStopProperty: usize,
+    TabIndexProperty: usize,
+    pub TryStartDirectManipulation: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut bool,
     ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
@@ -30231,6 +30338,66 @@ impl windows_core::RuntimeType for ListViewSelectionMode {
     const NAME: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
         b"Microsoft.UI.Xaml.Controls.ListViewSelectionMode",
     );
+}
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ManipulationModes(pub u32);
+impl ManipulationModes {
+    pub const None: Self = Self(0);
+    pub const TranslateX: Self = Self(1);
+    pub const TranslateY: Self = Self(2);
+    pub const TranslateRailsX: Self = Self(4);
+    pub const TranslateRailsY: Self = Self(8);
+    pub const Rotate: Self = Self(16);
+    pub const Scale: Self = Self(32);
+    pub const TranslateInertia: Self = Self(64);
+    pub const RotateInertia: Self = Self(128);
+    pub const ScaleInertia: Self = Self(256);
+    pub const All: Self = Self(65535);
+    pub const System: Self = Self(65536);
+}
+impl windows_core::imp::TypeKind for ManipulationModes {
+    type TypeKind = windows_core::imp::CopyType;
+}
+impl windows_core::RuntimeType for ManipulationModes {
+    const SIGNATURE: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
+        b"enum(Microsoft.UI.Xaml.Input.ManipulationModes;u4)",
+    );
+    const NAME: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::from_slice(b"Microsoft.UI.Xaml.Input.ManipulationModes");
+}
+impl ManipulationModes {
+    pub const fn contains(&self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+impl core::ops::BitOr for ManipulationModes {
+    type Output = Self;
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+impl core::ops::BitAnd for ManipulationModes {
+    type Output = Self;
+    fn bitand(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+}
+impl core::ops::BitOrAssign for ManipulationModes {
+    fn bitor_assign(&mut self, other: Self) {
+        self.0.bitor_assign(other.0);
+    }
+}
+impl core::ops::BitAndAssign for ManipulationModes {
+    fn bitand_assign(&mut self, other: Self) {
+        self.0.bitand_assign(other.0);
+    }
+}
+impl core::ops::Not for ManipulationModes {
+    type Output = Self;
+    fn not(self) -> Self {
+        Self(self.0.not())
+    }
 }
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -35388,6 +35555,20 @@ impl UIElement {
                 &mut result__,
             )
             .and_then(|| windows_core::imp::from_abi(result__))
+        })
+    }
+    pub fn TryStartDirectManipulation<P0>(value: P0) -> windows_core::Result<bool>
+    where
+        P0: windows_core::Param<Pointer>,
+    {
+        Self::IUIElementStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).TryStartDirectManipulation)(
+                windows_core::Interface::as_raw(this),
+                value.param().abi(),
+                &mut result__,
+            )
+            .map(|| result__)
         })
     }
     fn IUIElementStatics<R, F: FnOnce(&IUIElementStatics) -> windows_core::Result<R>>(

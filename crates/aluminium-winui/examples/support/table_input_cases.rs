@@ -593,3 +593,109 @@ pub fn through() {
     let done = run(app, WinUiBackend::new(), lids);
     check("the app ends well", done.is_ok(), done);
 }
+
+/// The app is in the middle of something while a finger taps: each tap is of its own row.
+fn taps_while_busy(d: &Driver) {
+    // SAFETY: input on a test machine.
+    let ready = unsafe { InitializeTouchInjection(2, TOUCH_FEEDBACK_NONE) };
+    check("a finger", ready.is_ok(), ready);
+    let [one, two, four] = [1, 2, 4].map(|n| d.on_row(n));
+    let said = |what: &str, act: &dyn Fn(), lines: &[&str]| {
+        std::thread::sleep(APART);
+        let at = d.mark();
+        d.while_busy(act);
+        let all: Vec<_> = ["did busy"].iter().chain(lines).copied().collect();
+        d.rows_told(what, at, &all);
+        let many: Vec<_> = (aluminium_winui::COUNTS.iter())
+            .map(|n| n.swap(0, Ordering::SeqCst))
+            .collect();
+        println!(
+            "COUNT {what}: heard {} of {}",
+            d.since(at).len() - 1,
+            lines.len()
+        );
+        println!("COUNT {what}: pressed {} released {} lost {} tapped {} twice {} | downs {} ups {} moves {} mouse {} known {} {}", many[0], many[1], many[2], many[3], many[4], many[5], many[6], many[7], many[8], many[9], many[10]);
+        println!("COUNT {what}: handed {:?}", &many[12..]);
+        let heard: Vec<_> = lines
+            .iter()
+            .map(|line| usize::from(d.since(at).iter().any(|l| l == line)))
+            .collect();
+        println!("COUNT {what}: of each {heard:?}");
+    };
+    said("one", &|| finger(one), &["chosen [1]"]);
+    let others = || {
+        finger(two);
+        finger(four);
+    };
+    said("two rows", &others, &["chosen [2]", "chosen [4]"]);
+    let buttons = [d.rect("top"), d.rect("last")].map(|r| POINT {
+        x: (r.left + r.right) / 2,
+        y: (r.top + r.bottom) / 2,
+    });
+    let on_buttons = || buttons.into_iter().for_each(finger);
+    said("two buttons", &on_buttons, &["clicked top", "clicked last"]);
+    let slowly = || {
+        finger(one);
+        std::thread::sleep(APART);
+        finger(two);
+    };
+    let slow_buttons = || {
+        finger(buttons[0]);
+        std::thread::sleep(APART);
+        finger(buttons[1]);
+    };
+    let both = ["clicked top", "clicked last"];
+    said("two buttons with time between", &slow_buttons, &both);
+    said("with time between", &slowly, &["chosen [1]", "chosen [2]"]);
+    let hands = || {
+        let on = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+        for (id, at) in [(0, four), (1, one)] {
+            for does in [
+                POINTER_FLAG_DOWN | on,
+                POINTER_FLAG_UPDATE | on,
+                POINTER_FLAG_UP,
+            ] {
+                let _ = fingers(&[(id, at, does)]);
+            }
+        }
+    };
+    said("by two fingers", &hands, &["chosen [4]", "chosen [1]"]);
+    let three = || [two, four, one].into_iter().for_each(finger);
+    let lines = ["chosen [2]", "chosen [4]", "chosen [1]"];
+    said("three rows", &three, &lines);
+    let twice = || {
+        finger(four);
+        finger(four);
+    };
+    said("two on a row", &twice, &["chosen [4]", "activated [4]"]);
+    let was = d.row_rect(1);
+    let pulls = || {
+        finger(two);
+        pull(d.on_row(5), (0, -20), 5);
+    };
+    said("a tap, and a pull", &pulls, &["chosen [2]"]);
+    std::thread::sleep(APART);
+    check("which scrolls", d.row_rect(1) != was, ());
+}
+
+/// A finger that goes `steps` times `by` before it goes up.
+pub(super) fn pull(from: POINT, by: (i32, i32), steps: i32) {
+    let on = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+    let place = |step: i32| POINT {
+        x: from.x + step * by.0,
+        y: from.y + step * by.1,
+    };
+    let _ = fingers(&[(0, place(0), POINTER_FLAG_DOWN | on)]);
+    for step in 1..=steps {
+        let _ = fingers(&[(0, place(step), POINTER_FLAG_UPDATE | on)]);
+    }
+    let _ = fingers(&[(0, place(steps), POINTER_FLAG_UP)]);
+}
+
+pub fn touch_busy() {
+    with_winui(taps_while_busy);
+}
+
+pub fn touch_busy_plain() {
+    with_windows(taps_while_busy);
+}

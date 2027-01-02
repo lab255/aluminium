@@ -13,7 +13,8 @@
 //! - the controls that the app has in cells (`hosts.rs`);
 //! - the focus ring, which stays whole over them.
 //!
-//! `input.rs` has what the user does with the rows, and `head.rs` with the header.
+//! `input.rs` has what the user does with the rows, `finger.rs` how a finger scrolls
+//! them, and `head.rs` what the user does with the header.
 //! `assist.rs` has what assistive technology is told of all that, and does with it.
 //!
 //! **When it changes.** What the core tells only changes the state. The content
@@ -29,6 +30,8 @@ pub(crate) mod plan;
 
 #[cfg(target_os = "windows")]
 mod assist;
+#[cfg(target_os = "windows")]
+pub(crate) mod finger;
 #[cfg(target_os = "windows")]
 mod head;
 #[cfg(target_os = "windows")]
@@ -56,6 +59,7 @@ mod windows_only {
     use windows_core::Interface;
 
     use super::assist::{self, Peers};
+    use super::finger::{Fingers, Touch};
     use super::head::Grab;
     use super::hosts::Hosts;
     use super::input::Press;
@@ -178,6 +182,7 @@ mod windows_only {
         pub(super) is_focused: Cell<bool>,
         /// Where the pointer is over it.
         pub(super) over: Cell<Option<(f64, f64)>>,
+        pub(super) fingers: Fingers,
         /// The press that is not over.
         pub(super) press: Cell<Option<Press>>,
         /// The same of the header: what is under the pointer there, and whether the
@@ -211,6 +216,8 @@ mod windows_only {
         /// Whether a press at this place of the table is for the rows, and for no
         /// control in a cell.
         pub is_own: Box<dyn Fn((f32, f32)) -> bool>,
+        /// Ends the presses that surfaces in its cells have: a finger scrolls.
+        pub end_presses: Box<dyn Fn()>,
         /// What Tab comes to after the table.
         pub after: Box<dyn Fn() -> Option<UIElement>>,
     }
@@ -300,6 +307,7 @@ mod windows_only {
             actions: Cell::default(),
             is_focused: Cell::default(),
             over: Cell::default(),
+            fingers: Fingers::default(),
             press: Cell::default(),
             grab: Cell::default(),
             head_over: Cell::default(),
@@ -337,7 +345,17 @@ mod windows_only {
         let me = Rc::downgrade(&kind);
         let frame = kind.scroll.view.cast::<IFrameworkElement>()?;
         let sized = frame.SizeChanged(handler!(move || on(&me, Table::follow)))?;
+        empty.SetManipulationMode(ManipulationModes::None)?;
         let layer = kind.hosts.layer.cast::<IUIElement>()?;
+        let moves = |on: &IUIElement| {
+            let me = Rc::downgrade(&kind);
+            on.PointerMoved(handler!(move |args: PointerRoutedEventArgs| {
+                if let Some(me) = me.upgrade() {
+                    let _ = me.finger_goes(args);
+                }
+            }))
+        };
+        let fingers = [moves(&empty)?, moves(&layer)?];
         let me = Rc::downgrade(&kind);
         let over = layer.PointerWheelChanged(handler!(move |args: PointerRoutedEventArgs| {
             if let Some(me) = me.upgrade() {
@@ -350,10 +368,9 @@ mod windows_only {
                 let _ = me.going(args);
             }
         }))?;
-        Ok(Made {
-            events: vec![scrolled, wheel, sized, over, going],
-            kind,
-        })
+        let mut events = vec![scrolled, wheel, sized, over, going];
+        events.extend(fingers);
+        Ok(Made { events, kind })
     }
 
     /// Do `act` for a handler, unless the view is being changed just now. Refused,
@@ -512,6 +529,23 @@ mod windows_only {
                 (host.later)();
             }
             Ok(())
+        }
+
+        /// XAML tells of a finger over the rows or over a control in a cell.
+        fn finger_goes(&self, args: &PointerRoutedEventArgs) -> Result<()> {
+            let args = args.cast::<IPointerRoutedEventArgs>()?;
+            let point = args.GetCurrentPoint(&self.panel.cast::<UIElement>()?)?;
+            let point = point.cast::<IPointerPoint>()?;
+            if point.PointerDeviceType()? != PointerDeviceType::Touch {
+                return Ok(());
+            }
+            let at = point.Position()?;
+            let touch = Touch {
+                id: point.PointerId()?,
+                at: (at.x, at.y),
+                time: point.Timestamp()?,
+            };
+            self.finger_moved(touch, Some(&args.Pointer()?))
         }
 
         /// What the user has scrolled since the last look.

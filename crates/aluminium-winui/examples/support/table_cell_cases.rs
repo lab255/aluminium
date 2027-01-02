@@ -648,3 +648,150 @@ pub fn looks() {
     let ended = Runtime::end();
     check("WinUI ends", ended.is_ok(), ended);
 }
+
+fn wide() -> View {
+    let value = |n: u32| {
+        let on = signal(false);
+        effect(move || {
+            if on.get() {
+                say(format!("switched {n}"));
+            }
+        });
+        Switch::new()
+            .control_style(ControlStyle::Native)
+            .bind(on)
+            .test_id(format!("switch {n}"))
+    };
+    let slides = |n: u32| {
+        let at = signal(50.0);
+        effect(move || {
+            if at.get() != 50.0 {
+                say(format!("slid {n}"));
+            }
+        });
+        Slider::new(0.0, 100.0)
+            .control_style(ControlStyle::Native)
+            .bind(at)
+            .width(80.0)
+            .test_id(format!("slider {n}"))
+    };
+    let surface = |n: u32| {
+        Surface::new()
+            .width(40.0)
+            .height(20.0)
+            .background(super::surface_cases::RED)
+            .on_click(move || say(format!("surface {n}")))
+            .test_id(format!("surface {n}"))
+    };
+    let table = table(rows(100))
+        .column(column("surface", 50.0, surface))
+        .column(column("switch", 60.0, value))
+        .column(column("slider", 90.0, slides));
+    around(table)
+}
+
+/// A finger that starts on a control scrolls the rows, and does nothing to the control.
+fn pulls_from(d: &Driver) {
+    // SAFETY: input on a test machine.
+    let ready = unsafe { InitializeTouchInjection(1, TOUCH_FEEDBACK_NONE) };
+    check("a finger", ready.is_ok(), ready);
+    let far = (20.0 * d.scale()) as i32;
+    for (n, what) in ["row", "do", "note", "surface", "switch", "slider"]
+        .into_iter()
+        .enumerate()
+    {
+        // The rows before it were scrolled by then, if all goes well.
+        let is_there = |n: &u32| d.text_rect(&format!("Row {n}")).is_some();
+        let first = (0..30).find(is_there).expect("a row");
+        let shown: Vec<_> = (first..100).take_while(is_there).collect();
+        println!("COUNT rows in view at {n}: {}", shown.len());
+        let n = shown[shown.len() - 2];
+        let name = format!("Row {n}");
+        let was = d.text_rect(&name);
+        let from = match what {
+            "row" => d.beside(n),
+            _ => middle(d.rect(&format!("{what} {n}"))),
+        };
+        d.on_cells(
+            &format!("from a {what}: nothing else"),
+            || super::table_input_cases::pull(from, (0, -far), 4),
+            &[],
+        );
+        std::thread::sleep(Duration::from_millis(900));
+        d.settle();
+        let now = d.text_rect(&name);
+        let by = was.zip(now).map(|(was, now)| was.top - now.top);
+        let many: Vec<_> = (aluminium_winui::COUNTS.iter())
+            .map(|n| n.swap(0, Ordering::SeqCst))
+            .collect();
+        println!("COUNT from a {what}: handed {:?}", &many[12..]);
+        println!("COUNT pixels from a {what}: {}", by.unwrap_or(0));
+        check(&format!("from a {what}: it scrolls"), now != was, by);
+    }
+}
+
+pub fn pulls() {
+    let app = || App::new().window(Window::new("Content", wide).size(700.0, 460.0));
+    let done = run(app(), WinUiBackend::new(), pulls_from);
+    check("the app ends well", done.is_ok(), done);
+}
+
+pub fn pulls_plain() {
+    let app = || App::new().window(Window::new("Content", wide).size(700.0, 460.0));
+    let done = run_by(app(), WindowsBackend::new(), pulls_from);
+    check("the app ends well", done.is_ok(), done);
+}
+
+/// How many times Tab is pressed from above the table until it is below it.
+fn tabs_through(d: &Driver) {
+    let count = |back: bool| {
+        let (from, to) = if back {
+            ("last", "top")
+        } else {
+            ("top", "last")
+        };
+        d.focus(from);
+        let mut many = 0;
+        while many < 200 {
+            match back {
+                true => d.key_with(VK_TAB, VK_SHIFT),
+                false => d.key(VK_TAB),
+            }
+            d.settle();
+            many += 1;
+            if d.focused() == to {
+                break;
+            }
+        }
+        many
+    };
+    let shown = (0..100).filter(|n| d.text_rect(&format!("Row {n}")).is_some());
+    println!("COUNT rows found {}", shown.count());
+    println!(
+        "COUNT no row has the keys: {} ON, {} BACK",
+        count(false),
+        count(true)
+    );
+    desk::click(d.beside(3));
+    d.settle();
+    println!(
+        "COUNT row 3 has them: {} ON, {} BACK",
+        count(false),
+        count(true)
+    );
+    d.wheels(d.beside(3), -60);
+    println!(
+        "COUNT and is out of view: {} ON, {} BACK",
+        count(false),
+        count(true)
+    );
+}
+
+pub fn tabs() {
+    with_winui(view, tabs_through);
+}
+
+pub fn tabs_plain() {
+    let done = run_by(app(view), WindowsBackend::new(), tabs_through);
+    check("the app ends well", done.is_ok(), done);
+}

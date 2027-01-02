@@ -182,6 +182,40 @@ impl Roller {
         Ok(true)
     }
 
+    /// Whether there is anything to scroll to, sideways or not.
+    pub fn goes(&self, across: bool) -> Result<bool> {
+        let scroll = self.view.cast::<IScrollViewer>()?;
+        let end = match across {
+            true => scroll.ScrollableWidth()?,
+            false => scroll.ScrollableHeight()?,
+        };
+        Ok(end > 0.5)
+    }
+
+    /// A finger over something that lies over it pulls by so much.
+    pub fn pull(&self, x: f64, y: f64) -> Result<()> {
+        self.go(x, y, true)
+    }
+
+    /// It goes on by so much after the finger.
+    pub fn swing(&self, x: f64, y: f64) -> Result<()> {
+        self.go(x, y, false)
+    }
+
+    fn go(&self, x: f64, y: f64, at_once: bool) -> Result<()> {
+        let scroll = self.view.cast::<IScrollViewer>()?;
+        self.over.set(None);
+        self.aim.set(None);
+        let to = |now: f64, by: f64, end: f64| (now + by).clamp(0.0, end.max(0.0));
+        let x = to(scroll.HorizontalOffset()?, x, scroll.ScrollableWidth()?);
+        let y = to(scroll.VerticalOffset()?, y, scroll.ScrollableHeight()?);
+        scroll.ChangeViewWithOptionalAnimation(Some(x), Some(y), None, at_once)?;
+        match at_once {
+            true => self.view.cast::<IUIElement>()?.UpdateLayout(),
+            false => Ok(()),
+        }
+    }
+
     /// Whether it still goes the way that is over.
     fn is_over(&self) -> bool {
         let over = (self.over.get()).is_some_and(|since| since.elapsed() < REST);

@@ -150,7 +150,7 @@ impl Table {
     /// A finger tapped it for the `count`th time. What it does before that may be a
     /// scroll, so no row looks pressed.
     pub(crate) fn tapped(&self, at: (f32, f32), count: u32) -> Result<()> {
-        if !self.is_enabled.get() {
+        if !self.is_enabled.get() || self.finger_scrolled() {
             return Ok(());
         }
         self.take_focus()?;
