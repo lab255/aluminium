@@ -100,7 +100,9 @@ impl UiCore {
     /// `docs/BACKEND_CONTRACT.md`): read it before a key is delivered and
     /// after it. A key that opened one shows the ring; one that only closed
     /// one leaves the ring as it was, though the focus moved.
+    ///
+    /// Safe to call at any time, also while the core handles an event.
     pub fn surface_counts(&self) -> SurfaceCounts {
-        self.inner.borrow().presentation.chrome.surfaces
+        self.surfaces.get()
     }
 }
