@@ -963,6 +963,7 @@ pub struct Scenario {
     /// Whether the windows it captures come to rest.
     motion: Motion,
     newest_window: bool,
+    ends_pressed: bool,
 }
 
 /// Whether a window a scenario captures comes to rest
@@ -990,6 +991,7 @@ impl Scenario {
             capabilities: None,
             motion: Motion::ComesToRest,
             newest_window: false,
+            ends_pressed: false,
         }
     }
 
@@ -1008,6 +1010,28 @@ impl Scenario {
     pub fn capture_newest_window(mut self) -> Self {
         self.newest_window = true;
         self
+    }
+
+    /// Declare that this scenario means to end with a button still down: one
+    /// that captures something while it is pressed. Any other that does
+    /// fails, as the next one on the same display would find the button down.
+    pub fn ends_pressed(mut self) -> Self {
+        self.ends_pressed = true;
+        self
+    }
+
+    /// The step that pressed a button which no later one lets go, and the
+    /// button. The system taking the pointer away lets go of none.
+    fn left_pressed(&self) -> Option<(usize, aluminium_core::PointerButton)> {
+        let mut down = Vec::new();
+        for (index, step) in self.steps.iter().enumerate() {
+            match step {
+                Step::PointerDown { press, .. } => down.push((index, press.button)),
+                Step::PointerUp { press, .. } => down.retain(|(_, b)| *b != press.button),
+                _ => {}
+            }
+        }
+        down.first().copied().filter(|_| !self.ends_pressed)
     }
 
     /// Declare more than the headless capabilities on the reference
@@ -3554,6 +3578,19 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 FailureKind::of_problems(&problems.iter().map(String::as_str).collect::<Vec<_>>());
             return Err(fail(target, problems.join("\n"), kind));
         }
+    }
+    if let Some((step, button)) = scenario.left_pressed() {
+        return Err(ScenarioError {
+            scenario: scenario.name.clone(),
+            step,
+            description: scenario.steps[step].to_string(),
+            message: format!(
+                "the scenario ends with the {button:?} button still down: let go of it \
+                 (`pointer_up`), or declare that it means to (`Scenario::ends_pressed`)"
+            ),
+            kind: FailureKind::Other,
+            tree: target.tree().render(),
+        });
     }
     Ok(report)
 }

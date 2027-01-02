@@ -66,6 +66,9 @@ mod harness;
 #[path = "native/hover.rs"]
 mod hover;
 #[cfg(target_os = "linux")]
+#[path = "native/left_press.rs"]
+mod left_press;
+#[cfg(target_os = "linux")]
 #[path = "native/list_rows.rs"]
 mod list_rows;
 #[cfg(target_os = "linux")]
@@ -138,6 +141,7 @@ fn main() {
                 behind_again::CASES,
                 composition::CASES,
                 menu_focus::CASES,
+                left_press::CASES,
                 press_cut::CASES,
                 conformance::CASES,
                 after_dialog::CASES,

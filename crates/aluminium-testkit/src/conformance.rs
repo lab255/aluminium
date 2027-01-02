@@ -2853,6 +2853,9 @@ fn pointer() -> Scenario {
     .pointer_down(26.0, 36.0, primary)
     .pointer_cancel()
     .expect_shown("pointer Cancel 10,20 Some(Primary) ok")
+    // The user lets go in the end, which the pad hears nothing of.
+    .pointer_up(26.0, 36.0, primary)
+    .expect_shown("pointer Cancel 10,20 Some(Primary) ok")
 }
 
 /// How far (in points) a reported pointer coordinate may be from the
@@ -4455,8 +4458,7 @@ fn color_picker_drag() -> Scenario {
     .pointer_cancel()
     .pointer_move(4.0, 220.0)
     .expect_shown("tint 400")
-    // The user lets go in the end. (Left down, an X server keeps the button
-    // pressed for the scenario after this one.)
+    // The user lets go in the end.
     .pointer_up(4.0, 220.0, primary)
     .expect_shown("tint 400")
 }
