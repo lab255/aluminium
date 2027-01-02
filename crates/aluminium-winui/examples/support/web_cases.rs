@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_A, VK_DOWN, VK_F, VK_F10, VK_F6, VK_MENU, VK_V, VK_X,
+    VK_A, VK_DOWN, VK_F, VK_F10, VK_F4, VK_F6, VK_MENU, VK_V, VK_X,
 };
 
 use super::*;
@@ -68,6 +68,12 @@ fn pages() -> PathBuf {
         std::fs::write(dir.join(format!("{name}.html")), page(name, color)).unwrap();
     }
     std::fs::write(dir.join("edit.html"), EDITED).unwrap();
+    let cancels = r#"addEventListener("keydown", (e) => e.preventDefault(), true); onload ="#;
+    std::fs::write(
+        dir.join("cancels.html"),
+        EDITED.replace("onload =", cancels),
+    )
+    .unwrap();
     dir
 }
 
@@ -96,7 +102,16 @@ fn short(url: &str) -> String {
 }
 
 fn web(handle: &WebViewHandle, address: impl Fn() -> String + 'static) -> Surface {
+    web_with(handle, address, WebKeys::AppFirst)
+}
+
+fn web_with(
+    handle: &WebViewHandle,
+    address: impl Fn() -> String + 'static,
+    keys: WebKeys,
+) -> Surface {
     let page = WebView::new(address)
+        .keys(keys)
         .handle(handle)
         .on_navigated(|url| say(format!("at {}", short(&url))))
         .on_title_changed(|title| say(format!("title {title}")))
@@ -612,6 +627,129 @@ pub fn keys() {
         check("Return is the page's", !clicked, d.since(at));
     });
     check("the app ends well", done.is_ok(), done);
+}
+
+fn first() -> View {
+    let address = url("edit.html");
+    let page = web_with(
+        &WebViewHandle::new(),
+        move || address.clone(),
+        WebKeys::PageFirst,
+    );
+    Column::new()
+        .padding(20.0)
+        .gap(10.0)
+        .child(plain("before"))
+        .child(page)
+        .child(plain("after").role(ButtonRole::Cancel))
+        .into()
+}
+
+/// A page that has its keys first has the app's too. F6 leaves it, and then they
+/// are the app's.
+pub fn keys_page() {
+    let window = Window::new("Content", first).size(420.0, 420.0);
+    let menus = || {
+        let new = MenuItem::new("New", || say("New"))
+            .shortcut(Shortcut::new(Key::Character('k'), Modifiers::CONTROL));
+        MenuBar::new().menu(Menu::new("File").item(new))
+    };
+    let app = App::new().menu_bar(menus).window(window);
+    let done = run(app, WinUiBackend::new(), |d| {
+        d.page_says("edit loaded", 0);
+        d.settle();
+        desk::click(d.in_page(60.0, 22.0));
+        d.settle();
+        let mut text = String::new();
+        for (held, key, heard) in [
+            (Some(VK_CONTROL), VK_K, "edit key [kKeyK]"),
+            (None, VK_ESCAPE, "edit key [EscapeEscape]"),
+            (Some(VK_MENU), VK_F, "edit key [fKeyF]"),
+            (None, VK_F10, "edit key [F10F10]"),
+            (None, VK_MENU, "edit key [AltAltLeft]"),
+        ] {
+            let at = d.mark();
+            match held {
+                Some(held) => d.key_with(key, held),
+                None => d.key(key),
+            }
+            d.page_says(heard, at);
+            std::thread::sleep(Duration::from_millis(500));
+            // An open menu would have this.
+            desk::type_text("x");
+            text.push('x');
+            d.page_says(&format!("edit has {text}"), at);
+            let said = d.since(at);
+            let app = |s: &String| s == "New" || s.starts_with("clicked");
+            check("the app does nothing", !said.iter().any(app), said);
+        }
+        d.key(VK_F6);
+        d.until("F6 leaves", || d.focused() == "after");
+        let at = d.mark();
+        d.key_with(VK_K, VK_CONTROL);
+        d.page_says("New", at);
+        d.key(VK_ESCAPE);
+        d.page_says("clicked after", at);
+    });
+    check("the app ends well", done.is_ok(), done);
+}
+
+/// The window stays open when it is asked to close.
+static KEEP: AtomicBool = AtomicBool::new(false);
+
+fn closing(keys: WebKeys) -> View {
+    on_close_requested(|| {
+        say("asked to close");
+        match KEEP.load(Ordering::SeqCst) {
+            true => CloseDecision::Cancel,
+            false => CloseDecision::Close,
+        }
+    });
+    let address = url("cancels.html");
+    web_with(&WebViewHandle::new(), move || address.clone(), keys).into()
+}
+
+/// Alt+F4 asks the window to close, once, though the page cancels every key.
+fn closes(d: &Driver) {
+    // A driver that gives up must not leave the app standing.
+    struct Kept;
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            KEEP.store(false, Ordering::SeqCst);
+        }
+    }
+    KEEP.store(true, Ordering::SeqCst);
+    let _kept = Kept;
+    d.page_says("edit loaded", 0);
+    d.settle();
+    desk::click(d.in_page(60.0, 22.0));
+    d.settle();
+    let at = d.mark();
+    d.key(VK_V);
+    d.page_says("edit key [vKeyV]", at);
+    for press in ["Alt+F4", "Alt+F4 again"] {
+        let at = d.mark();
+        d.key_with(VK_F4, VK_MENU);
+        let asked = || {
+            (d.since(at).iter())
+                .filter(|s| *s == "asked to close")
+                .count()
+        };
+        d.until("the window is asked", || asked() > 0);
+        // A second one would come behind it.
+        std::thread::sleep(Duration::from_millis(500));
+        check(&format!("{press} asks once"), asked() == 1, asked());
+    }
+}
+
+/// With the app's shortcuts first in the page.
+pub fn closes_app_first() {
+    drive(|| closing(WebKeys::AppFirst), closes);
+}
+
+/// With the page's keys first.
+pub fn closes_page_first() {
+    drive(|| closing(WebKeys::PageFirst), closes);
 }
 
 /// F6 goes where Tab would go from the page, and with Shift back.

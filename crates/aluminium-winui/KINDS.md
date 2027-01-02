@@ -731,7 +731,7 @@ peer of ours. That shows other days and chooses none.
 WinUI's `WebView2` control, in a panel of ours. `kinds/web_view.rs` is where the page is
 shown, `content/web.rs` goes between it and the rules, which are
 `aluminium_windows::web_view`'s. Tested by `content_probe web`, `web-ask`, `web-fails`,
-`web-place`, `web-keys`, `web-f6`, `web-f6-alone` and `web-f6-dialog`, with pages in files and no network.
+`web-place`, `web-keys`, `web-keys-page`, `web-close`, `web-close-page`, `web-f6`, `web-f6-alone` and `web-f6-dialog`, with pages in files and no network.
 
 - **One set of rules.** What starts when, who decides about a navigation, which page may
   send messages, how often a page is loaded again: Win32's code does that here too. It

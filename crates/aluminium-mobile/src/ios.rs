@@ -1485,6 +1485,7 @@ impl Shared {
                 self.update_font(id);
                 return;
             }
+            // `WebKeys` needs `web_view_keys`, which is off: the core sends none.
             Prop::Url(_) | Prop::MaxRestarts(_) => {
                 if let NativeWidget::WebView(web) = &mut entry.native {
                     web_view::apply_prop(web, prop);

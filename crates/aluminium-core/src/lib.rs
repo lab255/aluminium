@@ -368,7 +368,7 @@ mod chrome_exports {
         AccessibilityAction, AccessibilityActions, ActivationPolicy, FocusRingVisibility,
         FontWeight, Icon, MenuItemStyle, MenuPresentation, ModalToolbar, NavigationKind,
         NavigationRequest, PaneRole, ScrollBars, SplitChange, SplitPane, StandardMenuBar,
-        SurfaceRole, TextTabKey, ToolbarPlacement, WebViewFailure, WebViewFailureReason,
+        SurfaceRole, TextTabKey, ToolbarPlacement, WebKeys, WebViewFailure, WebViewFailureReason,
         WindowInsets, WindowStyle,
     };
     pub use crate::runtime::{request_quit, return_key};

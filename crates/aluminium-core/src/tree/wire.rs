@@ -688,7 +688,7 @@ mod tests {
                     Op::RemoveNode { id: NodeId(300) },
                 ])
                 .unwrap(),
-                "23030001030301020004ac02",
+                "24030001030301020004ac02",
             ),
             // SetProp(1) id 2, Prop::Text(0) "hi"; Listen(5) mask 1.
             (
@@ -703,7 +703,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "2302010200026869050201",
+                "2402010200026869050201",
             ),
             // SetText(10) id 7 "a" seq 3.
             (
@@ -713,7 +713,7 @@ mod tests {
                     seq: 3,
                 })
                 .unwrap(),
-                "230a07016103",
+                "240a07016103",
             ),
             // AppEvent::Node(0) id 3 seq 0 subject 0 Clicked(0); Timer(2) 9.
             (
@@ -727,7 +727,7 @@ mod tests {
                     AppEvent::Timer { id: 9 },
                 ])
                 .unwrap(),
-                "230200030000000209",
+                "240200030000000209",
             ),
             // AppEvent::Rejected(3), OpError::UnknownNode(0) 4.
             (
@@ -742,16 +742,16 @@ mod tests {
                     name: String::new(),
                 })
                 .unwrap(),
-                "2303000400000000000000",
+                "2403000400000000000000",
             ),
             // Mutation::Destroy(6) 5; Event::Clicked(2) 5.
             (
                 encode(&Mutation::Destroy { id: WidgetId(5) }).unwrap(),
-                "230605",
+                "240605",
             ),
             (
                 encode(&Event::Clicked { id: WidgetId(5) }).unwrap(),
-                "230205",
+                "240205",
             ),
             // Version 17: SetProp(1) id 2, Prop::FontFamily(24) Named(3)
             // by name "Ab"; Prop::Figures(83 = 0x53) Tabular(1).
@@ -767,7 +767,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "23020102180302416201025301",
+                "24020102180302416201025301",
             ),
             // RegisterFont(29 = 0x1d) "F", FontSource::Bytes(0) [1, 2], figures
             // Some(1) Tabular(1); Path(1) NativePath::Utf8(0) "p", None(0).
@@ -785,7 +785,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "23021d01460002010201011d01460100017000",
+                "24021d01460002010201011d01460100017000",
             ),
             // AppEvent::Rejected(3), OpError::Font(23 = 0x17) "F" "x".
             (
@@ -803,7 +803,7 @@ mod tests {
                     name: String::new(),
                 })
                 .unwrap(),
-                "2303170146017800000000000000",
+                "2403170146017800000000000000",
             ),
         ];
         for (bytes, want) in cases {
@@ -825,7 +825,7 @@ mod tests {
                     kind: NodeKind::Composite(button),
                 })
                 .unwrap(),
-                "2300011491b5a09c03",
+                "2400011491b5a09c03",
             ),
             // SetCompositeProp(12) id 1 "label" Value::Text(4) "Go";
             // InsertSlotChild(13) 1 "control" 2 None; SetTheme(14)
@@ -849,7 +849,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "23030c01056c6162656c0402476f0d0107636f6e74726f6c02000e02010201",
+                "24030c01056c6162656c0402476f0d0107636f6e74726f6c02000e02010201",
             ),
             // Value::Color(5) Token(1) "Accent"; Value::Length(6)
             // Space(1) "Control" 2.0.
@@ -859,7 +859,7 @@ mod tests {
                     Value::Length(LengthSpec::Space("Control".into(), 2.0)),
                 ])
                 .unwrap(),
-                "2302050106416363656e74060107436f6e74726f6c00000040",
+                "2402050106416363656e74060107436f6e74726f6c00000040",
             ),
             // AppEvent::Node(0) id 1 seq 0 subject 0 Invoked(9).
             (
@@ -870,7 +870,7 @@ mod tests {
                     kind: NodeEventKind::Invoked,
                 })
                 .unwrap(),
-                "230001000009",
+                "240001000009",
             ),
         ];
         for (bytes, want) in cases {
@@ -937,7 +937,7 @@ mod tests {
         // semantics, all None.
         assert_eq!(
             hex(&encode(&full_style()).unwrap()),
-            "230100002041020000484200010000803f020000c8420100000040010000803f\
+            "240100002041020000484200010000803f020000c8420100000040010000803f\
              00000000020000c8410000803f0000004000004040000080400000a0400000\
              c0400000e04000000041000010410103010501010100005041010101ff0080\
              ff01010000000000"
@@ -961,7 +961,7 @@ mod tests {
         let want: Vec<String> = (0..6)
             .map(|tag| {
                 format!(
-                    "23000000000000000000803f00000000000000000000000000000000\
+                    "24000000000000000000803f00000000000000000000000000000000\
                      0000000000000000000000000000000000000000000001{tag:02x}000000000000000100000000"
                 )
             })
@@ -994,7 +994,7 @@ mod tests {
         // Id 1, "a", no shortcut, enabled, not checkable, no role, action;
         // then Some, Icon::Delete(4), Destructive(1).
         let bytes = encode(&item).unwrap();
-        assert_eq!(hex(&bytes), "230101610001000001010401");
+        assert_eq!(hex(&bytes), "240101610001000001010401");
         assert_eq!(decode::<NativeMenuItem>(&bytes), Ok(item.clone()));
         let mut newer = bytes.clone();
         *newer.last_mut().unwrap() = 9;
@@ -1035,12 +1035,12 @@ mod tests {
         let actions = AccessibilityActions::PRESS | AccessibilityActions::EXTEND;
         assert_eq!(
             hex(&encode(&Prop::AccessibilityActions(actions)).unwrap()),
-            "235605"
+            "245605"
         );
         let action = AccessibilityAction::RemoveFromSelection;
         assert_eq!(
             hex(&encode(&Event::AccessibilityAction { id, action }).unwrap()),
-            "23400503"
+            "24400503"
         );
     }
 
@@ -1061,7 +1061,21 @@ mod tests {
             FocusRingVisibility::Shown,
             FocusRingVisibility::Hidden,
         ];
-        assert_eq!(all.map(bytes), ["235700", "235701", "235702"]);
+        assert_eq!(all.map(bytes), ["245700", "245701", "245702"]);
+    }
+
+    /// Version 36: who gets a page's keys first. A choice this build does not
+    /// know decodes, and leaves them to the app.
+    #[test]
+    fn an_unknown_choice_of_web_keys_decodes_and_reads_as_the_apps() {
+        use crate::protocol::*;
+        // The prop alone: WebKeys(88 = 0x58), variant 9.
+        let prop: Prop = decode(&[PROTOCOL_VERSION as u8, 88, 9]).expect("a later choice");
+        assert_eq!(prop, Prop::WebKeys(WebKeys::Unknown));
+        assert!(!WebKeys::Unknown.page_first());
+        let bytes = |keys| hex(&encode(&Prop::WebKeys(keys)).unwrap());
+        let all = [WebKeys::AppFirst, WebKeys::PageFirst];
+        assert_eq!(all.map(bytes), ["245800", "245801"]);
     }
 
     /// Version 34: a row that assistive technology pressed.
@@ -1072,7 +1086,7 @@ mod tests {
         let (id, revision, row) = (WidgetId(5), 3, RowRef::new(7, Some(RowId(9))));
         let event = Event::RowPressed { id, revision, row };
         let bytes = encode(&event).unwrap();
-        assert_eq!(hex(&bytes), "23410503070109");
+        assert_eq!(hex(&bytes), "24410503070109");
         assert_eq!(decode::<Event>(&bytes).unwrap(), event);
     }
 
@@ -1090,7 +1104,7 @@ mod tests {
         assert_eq!(ModalToolbar::together([]), None);
         assert_eq!(
             hex(&encode(&Prop::ModalToolbar(ModalToolbar::Active)).unwrap()),
-            "235501"
+            "245501"
         );
     }
 
@@ -1105,7 +1119,7 @@ mod tests {
         assert_eq!(TextTabKey::Unknown.known(), TextTabKey::MovesFocus);
         assert_eq!(
             hex(&encode(&Prop::TextTabKey(TextTabKey::InsertsTab)).unwrap()),
-            "235401"
+            "245401"
         );
     }
 
@@ -1120,7 +1134,7 @@ mod tests {
         assert_eq!(ScrollBars::of(&[prop]), ScrollBars::Auto);
         assert_eq!(
             hex(&encode(&Prop::ScrollBars(ScrollBars::Classic)).unwrap()),
-            "234302"
+            "244302"
         );
     }
 
@@ -1134,13 +1148,13 @@ mod tests {
             // Four bools: resizable, minimizable, zoomable, closable.
             (
                 encode(&WindowControls::ALL.resizable(false).closable(false)).unwrap(),
-                "2300010100",
+                "2400010100",
             ),
-            (encode(&WindowPlacement::Centered).unwrap(), "2301"),
+            (encode(&WindowPlacement::Centered).unwrap(), "2401"),
             // At(2), then x 1.0 and y -2.0 as f32.
             (
                 encode(&WindowPlacement::At { x: 1.0, y: -2.0 }).unwrap(),
-                "23020000803f000000c0",
+                "24020000803f000000c0",
             ),
             // ShowAlert: id 1, window 2, style 0, "a", "", no buttons,
             // Block(0), InWindow(2), Some "b" checked.
@@ -1157,7 +1171,7 @@ mod tests {
                     suppression: Some(AlertSuppression::new("b").checked(true)),
                 })
                 .unwrap(),
-                "231301020001610000000201016201",
+                "241301020001610000000201016201",
             ),
             // ShowAppAlert(37 = 0x25): the same, with no window nor
             // presentation.
@@ -1172,7 +1186,7 @@ mod tests {
                     suppression: Some(AlertSuppression::new("b")),
                 })
                 .unwrap(),
-                "23250100016100000001016200",
+                "24250100016100000001016200",
             ),
             // AlertCompleted(20 = 0x14): id 1, button Some(0), suppressed.
             (
@@ -1182,7 +1196,7 @@ mod tests {
                     suppressed: true,
                 })
                 .unwrap(),
-                "231401010001",
+                "241401010001",
             ),
             // ReloadWebView(38 = 0x26) 5; SetStandardMenuBar(39) None(1).
             (
@@ -1193,7 +1207,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "230226052701",
+                "240226052701",
             ),
             // WebViewLoadFailed(38): widget 5, "u", ProcessEnded(4), "d".
             (
@@ -1202,7 +1216,7 @@ mod tests {
                         .detail("d"),
                 ))
                 .unwrap(),
-                "2326050175040164",
+                "2426050175040164",
             ),
             // NodeEventKind::LoadFailed(17 = 0x11): "u", Certificate(3), "".
             (
@@ -1212,10 +1226,10 @@ mod tests {
                     detail: String::new(),
                 })
                 .unwrap(),
-                "231101750300",
+                "241101750300",
             ),
             // MaxRestarts(66 = 0x42) 300 (varint ac 02).
-            (encode(&Prop::MaxRestarts(300)).unwrap(), "2342ac02"),
+            (encode(&Prop::MaxRestarts(300)).unwrap(), "2442ac02"),
             // A context menu "", no entries, no role, Drawn(1).
             (
                 encode(&{
@@ -1224,7 +1238,7 @@ mod tests {
                     menu
                 })
                 .unwrap(),
-                "2300000001",
+                "2400000001",
             ),
             // A toolbar: no items, overflow Native(2).
             (
@@ -1234,7 +1248,7 @@ mod tests {
                     toolbar
                 })
                 .unwrap(),
-                "230002",
+                "240002",
             ),
         ];
         let got: Vec<String> = cases.iter().map(|(bytes, _)| hex(bytes)).collect();
@@ -1277,7 +1291,7 @@ mod tests {
                 id: StatusItemId(5)
             })
             .unwrap()),
-            "230305"
+            "240305"
         );
         let mut options = WindowOptions::new("");
         options.placement = WindowPlacement::StatusItem {
@@ -1302,7 +1316,7 @@ mod tests {
             open: true,
         };
         let bytes = encode(&event).unwrap();
-        assert_eq!(hex(&bytes), "2327ac0201");
+        assert_eq!(hex(&bytes), "2427ac0201");
         assert_eq!(decode::<Event>(&bytes).unwrap(), event);
     }
 

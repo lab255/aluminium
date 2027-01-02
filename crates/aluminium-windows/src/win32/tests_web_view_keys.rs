@@ -12,6 +12,7 @@ use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
     Event, Key, MenuPresentation, Modifiers, Shortcut, WidgetId, WidgetKind, WindowId,
 };
+use aluminium_core::runtime::{on_close_requested, CloseDecision};
 use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
 
 use super::driver::Win32TestDriver;
@@ -22,7 +23,7 @@ use super::tests_drawn_menus::{classes, key_event, shown, tap, to_front, until, 
 use super::tests_web_view::{file_url, pages, runtime, Pages, WAIT};
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F10, VK_F6, VK_F8, VK_MENU, VK_RETURN, VK_SHIFT,
+    VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F10, VK_F4, VK_F6, VK_F8, VK_MENU, VK_RETURN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{MSG, WM_LBUTTONDOWN};
 
@@ -232,6 +233,116 @@ fn the_apps_commands_come_before_the_page() {
     assert_eq!(k.driver.focused(), Some(k.page));
     k.types();
     assert!(k.driver.take_error().is_none());
+}
+
+/// A page that has its keys first has the app's too, whether it uses them or not,
+/// but for F6. Out of it they are the app's.
+#[test]
+fn a_page_that_comes_first_has_the_apps_keys() {
+    let _serial = serial();
+    let log = Log::default();
+    let (l, m) = (log.clone(), log.clone());
+    let keys = Keys::start(log, move |url| {
+        let view = move || {
+            let url = url.clone();
+            let cancel = Button::new("cancel").role(ButtonRole::Cancel);
+            let bold = Button::new("bold").shortcut(control('b'));
+            Column::new()
+                .child(cancel.on_click(say(&l, "cancel")))
+                .child(bold.on_click(say(&l, "bold")))
+                .child(WebView::new(move || url.clone()).keys(WebKeys::PageFirst))
+                .into()
+        };
+        let tools = || Toolbar::new().item(ToolbarItem::button("Add").icon(Icon::Add));
+        let window = Window::new("Keys", view).size(480.0, 480.0).toolbar(tools);
+        let menus = move || bar(&m, MenuPresentation::Drawn);
+        App::new().menu_bar(menus).window(window)
+    });
+    let Some(mut k) = keys else {
+        return;
+    };
+    let (ctrl, alt) = (Some(VK_CONTROL), Some(VK_MENU));
+    let apps = [
+        (ctrl, letter('K'), "KeyK"),
+        (ctrl, letter('B'), "KeyB"),
+        (None, VK_ESCAPE, "Escape"),
+        (alt, letter('F'), "KeyF"),
+        (None, VK_F10, "F10"),
+        (ctrl, letter('W'), "KeyW"),
+    ];
+    for uses in [true, false] {
+        if !uses {
+            // The page hears of them, and leaves them be.
+            k.js("Event.prototype.preventDefault = () => {}, 'ok'");
+        }
+        for (held, vk, page) in apps {
+            assert_eq!(k.press(held, vk), of(page, ""), "the page uses it: {uses}");
+            assert!(shown(&k.driver).is_empty(), "{page}");
+            // Only F10 comes back from a page that leaves it: the browser's
+            // window passes it on as any window of Windows' own does.
+            let marked = super::drawn_menu_bar::highlighted(&k.driver.session().shared, W);
+            let back = vk == VK_F10 && !uses;
+            assert_eq!(marked.is_some(), back, "{page}, which it uses: {uses}");
+            if back {
+                tap(&mut k.driver, VK_F10);
+                k.driver.run_for(SETTLE);
+            }
+        }
+        k.types();
+    }
+    assert_eq!(k.press(None, VK_F6), of("", ""));
+    let tools = k.driver.toolbar_focus(W);
+    assert!(matches!(tools, Some(ToolbarFocus::Item(_))), "{tools:?}");
+    // The page has no part in this one.
+    assert_eq!(k.press(ctrl, letter('K')), of("", "new"));
+    tap(&mut k.driver, VK_F6);
+    k.driver.run_for(SETTLE);
+    assert_eq!(k.driver.focused(), Some(k.page));
+    k.types();
+    assert!(k.driver.take_error().is_none());
+}
+
+/// Alt+F4 asks the window to close, once, whoever has the page's keys first, and
+/// whether the page cancels it or leaves it.
+#[test]
+fn alt_f4_closes_the_window_from_a_page() {
+    let _serial = serial();
+    for first in [WebKeys::AppFirst, WebKeys::PageFirst] {
+        let Some(mut k) = closing(first) else {
+            return;
+        };
+        for cancels in [true, false] {
+            if !cancels {
+                k.js("Event.prototype.preventDefault = () => {}, 'ok'");
+            }
+            for press in ["Alt+F4", "Alt+F4 again"] {
+                let got = k.press(Some(VK_MENU), VK_F4);
+                assert_eq!(got, of("", "asked"), "{first:?}, {cancels}: {press}");
+            }
+        }
+        k.types();
+        assert!(k.driver.take_error().is_none());
+    }
+}
+
+/// A window that says that it is asked to close, and stays.
+fn closing(first: WebKeys) -> Option<Keys> {
+    let log = Log::default();
+    let (l, m) = (log.clone(), log.clone());
+    Keys::start(log, move |url| {
+        let view = move || {
+            let (asked, url) = (say(&l, "asked"), url.clone());
+            on_close_requested(move || {
+                asked();
+                CloseDecision::Cancel
+            });
+            let page = WebView::new(move || url.clone()).keys(first);
+            Column::new().child(page).into()
+        };
+        let menus = move || bar(&m, MenuPresentation::Drawn);
+        let window = Window::new("Keys", view).size(480.0, 360.0);
+        App::new().menu_bar(menus).window(window)
+    })
 }
 
 /// A title of a native bar, which is a loop of Windows' own.

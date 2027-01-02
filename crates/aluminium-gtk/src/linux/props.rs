@@ -709,6 +709,7 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             }
             let _ = url;
         }
+        Prop::WebKeys(keys) => entry.state.page_first = keys.page_first(),
         Prop::MaxRestarts(max) => {
             #[cfg(feature = "webkit")]
             if let Native::Web(web) = &entry.native {

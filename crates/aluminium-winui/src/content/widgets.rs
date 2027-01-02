@@ -401,8 +401,8 @@ fn create(
     unsettle(content, &widget);
     // Before it is in the tree: a control takes its template there, with what
     // it has been told by then.
-    let (page, props): (Vec<_>, Vec<_>) =
-        (props.into_iter()).partition(|prop| matches!(prop, Prop::Url(_) | Prop::MaxRestarts(_)));
+    let (page, props): (Vec<_>, Vec<_>) = (props.into_iter())
+        .partition(|prop| matches!(prop, Prop::Url(_) | Prop::MaxRestarts(_) | Prop::WebKeys(_)));
     for prop in props {
         set_prop(content, &widget, prop)?;
     }
@@ -563,6 +563,9 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
         }
         Prop::MaxRestarts(max) if widget.kind == WidgetKind::WebView => {
             web_view::set_max_restarts(&content.me(), widget.id, max);
+        }
+        Prop::WebKeys(keys) if widget.kind == WidgetKind::WebView => {
+            web_view::set_keys(&content.me(), widget.id, keys);
         }
         // A text field keeps its own, as the contract says.
         Prop::ContextMenu(_)

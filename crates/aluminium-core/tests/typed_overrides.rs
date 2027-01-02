@@ -6,8 +6,8 @@ use aluminium_core::components::shell::{AlertAction, Dialog};
 use aluminium_core::headless::{headless_capabilities, HeadlessUi};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
-    ButtonRole, Event, Key, MenuRole, Modifiers, Mutation, WidgetId, WidgetKind, WindowControls,
-    WindowId, WindowPlacement,
+    ButtonRole, Event, Key, MenuRole, Modifiers, Mutation, Prop, WidgetId, WidgetKind,
+    WindowControls, WindowId, WindowPlacement,
 };
 use aluminium_core::runtime::{on_close_requested, request_quit, CloseDecision, WindowHandle};
 use aluminium_core::UiCore;
@@ -441,6 +441,41 @@ fn without_the_capability_a_web_view_gets_no_restarts_and_no_reload() {
     assert!(!handle.reload());
     ui.flush();
     assert_eq!(ui.widgets[&web].chrome.reloads, 0);
+}
+
+/// Who has a page's keys first is sent only if it is the page, and only to a
+/// backend that can do it.
+#[test]
+fn a_page_has_its_keys_first_only_if_the_app_says_so() {
+    let first = |keys: Option<WebKeys>, can: bool| {
+        let app = App::new().window(Window::new("w", move || {
+            let web = WebView::new("https://example.com/");
+            match keys {
+                Some(keys) => web.keys(keys).into(),
+                None => web.into(),
+            }
+        }));
+        let core = UiCore::new(app);
+        let mut caps = headless_capabilities();
+        caps.web_view_keys = can;
+        core.set_capabilities(caps);
+        let sent = core.init().into_iter().flat_map(|m| match m {
+            Mutation::Create { props, .. } => props,
+            Mutation::SetProp { prop, .. } => vec![prop],
+            _ => vec![],
+        });
+        let keys = sent.filter_map(|prop| match prop {
+            Prop::WebKeys(keys) => Some(keys),
+            _ => None,
+        });
+        keys.collect::<Vec<_>>()
+    };
+    for can in [true, false] {
+        assert_eq!(first(None, can), []);
+        assert_eq!(first(Some(WebKeys::AppFirst), can), []);
+    }
+    assert_eq!(first(Some(WebKeys::PageFirst), true), [WebKeys::PageFirst]);
+    assert_eq!(first(Some(WebKeys::PageFirst), false), []);
 }
 
 // ---- the standard menu bar ------------------------------------------------------

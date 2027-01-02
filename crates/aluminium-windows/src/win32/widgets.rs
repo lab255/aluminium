@@ -1336,6 +1336,7 @@ pub(super) fn apply_prop(shared: &Rc<Win32Content>, id: WidgetId, prop: Prop) {
         Prop::MaxRestarts(max) if kind == K::WebView => {
             super::web_view::set_max_restarts(shared, id, max)
         }
+        Prop::WebKeys(keys) if kind == K::WebView => super::web_view::set_keys(shared, id, keys),
         Prop::MaxLines(max) if kind == K::LogView => {
             super::log_view::set_max_lines(shared, id, max)
         }

@@ -84,7 +84,8 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use aluminium_core::protocol::{
-    Event, NavigationKind, NavigationRequest, WebViewFailure, WebViewFailureReason, WidgetId,
+    Event, Key, Modifiers, NavigationKind, NavigationRequest, WebKeys, WebViewFailure,
+    WebViewFailureReason, WidgetId,
 };
 #[doc(hidden)]
 pub use aluminium_web_bridge::js_string;
@@ -92,6 +93,7 @@ use aluminium_web_bridge::{Answer, Completed, Load, Outbox};
 
 use super::line::{Edit, Shell};
 use super::util::wide;
+use crate::logic::next_part;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
@@ -332,6 +334,8 @@ struct View<H: PageHost> {
     /// How often in a row a page whose process ended is loaded again
     /// (`Prop::MaxRestarts`).
     max_restarts: u32,
+    /// The page has its keys before the app (`Prop::WebKeys`).
+    page_first: bool,
     /// A page has loaded in this view: from then on a browser that ends
     /// lost a page, and `max_restarts` counts.
     had_page: bool,
@@ -359,6 +363,7 @@ impl<H: PageHost> View<H> {
             restarts: 0,
             received: Vec::new(),
             max_restarts: RETRIES,
+            page_first: false,
             had_page: false,
             blanked: false,
             failures_reported: 0,
@@ -850,6 +855,21 @@ pub fn set_max_restarts<H: PageHost>(shared: &Rc<H>, id: WidgetId, max: u32) {
     if let Some(v) = shared.web().borrow_mut().views.get_mut(&id.0) {
         v.max_restarts = max;
     }
+}
+
+/// `Prop::WebKeys`.
+pub fn set_keys<H: PageHost>(shared: &Rc<H>, id: WidgetId, keys: WebKeys) {
+    if let Some(v) = shared.web().borrow_mut().views.get_mut(&id.0) {
+        v.page_first = keys.page_first();
+    }
+}
+
+/// Whether the page of `id` has `key` and the app does not: F6 leaves it all the
+/// same. WebView2 tells of a key before the page has it and never whether the
+/// page used it, so the app cannot have what is left.
+pub fn is_pages<H: PageHost>(shared: &H, id: WidgetId, key: Key, modifiers: Modifiers) -> bool {
+    let first = |web: &WebViews<H>| web.views.get(&id.0).is_some_and(|v| v.page_first);
+    next_part(key, modifiers).is_none() && shared.web().try_borrow().is_ok_and(|web| first(&web))
 }
 
 /// `ReloadWebView`: load again what the view is for, the page shown or,

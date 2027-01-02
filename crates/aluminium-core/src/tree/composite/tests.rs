@@ -4347,6 +4347,33 @@ fn a_log_is_cleared_in_order_and_only_once() {
     assert!(shown(&ui).ends_with("c\n"), "{:?}", shown(&ui));
 }
 
+/// Who has the page's keys first comes and goes, and the page stays.
+#[test]
+fn a_web_view_gets_its_keys_first_and_gives_them_back() {
+    use crate::protocol::WebKeys;
+    let mut ui = client(
+        &[
+            create(1, "WebView"),
+            prop(1, "url", text("https://example.com/")),
+        ]
+        .into_iter()
+        .chain(in_an_inspector())
+        .collect::<Vec<_>>(),
+    );
+    let web = ui.only(WidgetKind::WebView);
+    assert_eq!(ui.widget(web).chrome.web_keys, WebKeys::AppFirst);
+    for (given, keys) in [
+        (text("PageFirst"), WebKeys::PageFirst),
+        (text("AppFirst"), WebKeys::AppFirst),
+        (text("PageFirst"), WebKeys::PageFirst),
+        (Value::Null, WebKeys::AppFirst),
+    ] {
+        apply_and_take(&mut ui, &[prop(1, "keys", given)]);
+        assert_eq!(ui.only(WidgetKind::WebView), web, "the same page");
+        assert_eq!(ui.widget(web).chrome.web_keys, keys);
+    }
+}
+
 /// Each `reload` loads the page once, in order with the messages, and
 /// never again on a re-render, a new theme or a remount.
 #[test]

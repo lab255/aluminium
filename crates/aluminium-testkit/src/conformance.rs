@@ -3518,6 +3518,7 @@ fn web_view_failure() -> Scenario {
                         .on_navigated(move |url| last.set(url))
                         .on_load_failed(move |_| failures.update(|n| *n += 1))
                         .max_restarts(1)
+                        .keys(WebKeys::PageFirst)
                         .handle(&handle)
                         .height(200.0),
                 )

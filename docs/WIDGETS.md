@@ -1903,6 +1903,20 @@ WebView::new("https://example.com")
   Windows both go to the toolbar if the window has one. A page cannot use F6
   itself, unless it is all there is in the window. In a dialog F6 stays in the
   dialog. On a Mac many keyboards send F6 only together with Fn.
+* `.keys(WebKeys::PageFirst)` gives the page its keys before the app, for a page
+  that is an app itself, such as an editor or a terminal with shortcuts of its own.
+  F6 still leaves it. While such a page has the keyboard:
+  * On **Windows** none of your app's shortcuts work, whether the page has a use
+    for them or not: those of menus and buttons, a `Cancel` button's Escape,
+    Ctrl+W and Ctrl+Q, and Alt and Alt with a letter for the menu bar. WebView2
+    does not say whether the page used a key. F10 reaches the menu bar if the page
+    leaves it unused, but not in the WinUI preview. Once F6 has led out of the page
+    all of them work again. Alt+F4 closes the window from any page. Put what must
+    work in the page into the page too, and have it tell your app with a message.
+  * On **macOS and Linux** only those stop working that the page uses: it cancels
+    the key (`preventDefault`) or edits with it. Your app gets the others after the
+    page.
+  * On **iPad** the option does nothing, and the core warns once.
 * Without the capability, the URL is shown as text.
 
 ## LogView

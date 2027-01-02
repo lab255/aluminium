@@ -32,6 +32,10 @@ pub const CASES: &[Case] = &[
         the_edit_menu_works_in_a_grid,
     ),
     ("f6_leaves_a_page", f6_leaves_a_page),
+    (
+        "a_page_that_comes_first_leaves_the_app_the_rest",
+        a_page_that_comes_first_leaves_the_app_the_rest,
+    ),
     ("f6_of_a_page_alone", f6_of_a_page_alone),
     ("f6_from_a_page_in_a_dialog", f6_from_a_page_in_a_dialog),
 ];
@@ -509,6 +513,72 @@ fn f6_leaves_a_page() {
     d.type_text(MAIN, "x");
     d.pump(SETTLE);
     assert_eq!(page_got(d, page), "x|x");
+}
+
+/// A page that has its keys first has the app's too, once each. What it does not
+/// use the app gets, once, and F6 in any case.
+fn a_page_that_comes_first_leaves_the_app_the_rest() {
+    let log: Rc<RefCell<Vec<&str>>> = Rc::default();
+    let said = log.clone();
+    let window = move || {
+        let say = |what| {
+            let said = said.clone();
+            move || said.borrow_mut().push(what)
+        };
+        let control = |c| Shortcut::new(Key::Character(c), Modifiers::CONTROL);
+        let save = Button::new("Save").shortcut(control('s'));
+        let cancel = Button::new("Cancel").role(ButtonRole::Cancel);
+        let page = WebView::new(FIELD.to_string()).keys(WebKeys::PageFirst);
+        Column::new()
+            .child(page.height(200.0))
+            .child(save.on_click(say("save")))
+            .child(cancel.on_click(say("cancel")))
+            .into()
+    };
+    let mut driver = boot(App::new().window(Window::new("Keys", window)));
+    let d = &mut driver;
+    if !d.capabilities().web_view {
+        return;
+    }
+    let page = only(d, WidgetKind::WebView);
+    enter_page(d, page);
+    let veto = "(() => { addEventListener('keydown', e => window.veto && e.preventDefault()); \
+        return 'ok' })()";
+    d.evaluate_js(page, veto, WAIT).unwrap();
+    for uses in [true, false] {
+        d.evaluate_js(page, &format!("window.veto = {uses}, 'ok'"), WAIT)
+            .unwrap();
+        for (key, modifiers, pages, apps) in [
+            (Key::Character('s'), Modifiers::CONTROL, "s|", "save"),
+            (Key::Escape, Modifiers::NONE, "Escape|", "cancel"),
+        ] {
+            d.evaluate_js(page, "keys.length = 0, 'ok'", WAIT).unwrap();
+            log.borrow_mut().clear();
+            d.key_press(MAIN, key, modifiers);
+            // What comes back takes its way through the page's process.
+            let end = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < end && (uses || log.borrow().is_empty()) {
+                d.pump(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            d.pump(SETTLE);
+            let got = page_got(d, page).replace("Control ", "");
+            assert_eq!(got, pages, "the page uses it: {uses}");
+            let apps = if uses { vec![] } else { vec![apps] };
+            assert_eq!(*log.borrow(), apps, "{key:?}, the page uses it: {uses}");
+        }
+    }
+    d.type_text(MAIN, "x");
+    d.pump(SETTLE);
+    assert!(
+        page_got(d, page).ends_with("|x"),
+        "the page has the keyboard"
+    );
+    d.evaluate_js(page, "window.veto = true, 'ok'", WAIT)
+        .unwrap();
+    d.key_press(MAIN, Key::F(6), Modifiers::NONE);
+    d.pump(SETTLE);
+    assert_ne!(d.focused(), Some(page), "F6 leaves");
 }
 
 /// With nothing beside it the page has the key, and the keyboard still.
