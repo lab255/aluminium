@@ -28,6 +28,9 @@ pub trait Rings: BackendTestDriver {
     /// A key press in the main window, or in its open menu.
     fn key(&mut self, key: Key, modifiers: Modifiers);
     fn menu_is_open(&self) -> bool;
+    /// The next context menu stays open, for a driver that closes one that it
+    /// was given no answer for.
+    fn hold_menu(&mut self) {}
     fn click(&mut self, (x, y): (f32, f32)) {
         let press = PointerPress::new(PointerButton::Primary);
         self.pointer_down(MAIN, x, y, press).expect("down");
@@ -170,6 +173,9 @@ pub fn check(d: &mut impl Rings, side: bool, over: Over) -> Vec<String> {
             Over::Menu => Rings::menu_is_open(d),
             _ => find(d, "Second").is_some(),
         };
+        if over == Over::Menu {
+            d.hold_menu();
+        }
         match (over, open) {
             (Over::Menu, By::Pointer) => {
                 let id = find(d, row).expect("the row");

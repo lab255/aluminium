@@ -31,6 +31,9 @@ impl Rings for WinUiTestDriver {
     fn menu_is_open(&self) -> bool {
         shown(None, w!("AluminiumMenu")).is_some()
     }
+    fn hold_menu(&mut self) {
+        self.hold_next_context_menu();
+    }
 }
 
 fn start(app: App) -> WinUiTestDriver {
