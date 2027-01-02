@@ -54,28 +54,28 @@ window 1 "Accounts" 820x600
     Label #130 "Display name" [40,506 0x0] hidden
     Label #131 "Display name" [40,426 84x19]
     Surface #132 [254,420 205x32]
-      TextInput #133 "Work" [8,1 189x29]
+      TextInput #133 "Work" [8,0 189x32]
     Divider #134 [24,572 0x0] hidden
     Surface #135 [24,474 451x68]
     Label #136 "Email" [24,479 0x0] hidden
     Label #137 "Email" [40,578 0x0] hidden
     Label #138 "Email" [40,498 34x19]
     Surface #139 [254,492 205x32]
-      TextInput #140 "ada@work.example" [8,1 189x29]
+      TextInput #140 "ada@work.example" [8,0 189x32]
     Divider #141 [24,644 0x0] hidden
     Surface #142 [24,546 451x68]
     Label #143 "Password" [24,479 0x0] hidden
     Label #144 "Password" [40,650 0x0] hidden
     Label #145 "Password" [40,570 60x19]
     Surface #146 [254,564 205x32]
-      SecureInput #147 "correct horse" [8,1 189x29]
+      SecureInput #147 "correct horse" [8,0 189x32]
     Divider #148 [24,716 0x0] hidden
     Surface #149 [24,618 451x68]
     Label #150 "Sync every" [24,479 0x0] hidden
     Label #151 "Sync every" [40,722 0x0] hidden
     Label #152 "Sync every" [40,642 67x19]
     Surface #153 [200,636 200x32]
-      NumberInput #154 "15" [8,1 184x29] value=15
+      NumberInput #154 "15" [8,0 184x32] value=15
     Label #155 "minutes" [408,643 51x19]
     Surface #156 [336,716 139x32]
       Label #157 "Remove Account…" [12,7 115x19]
