@@ -4103,7 +4103,7 @@ fn download_payloads() {
         (OpError::Unreadable("w".into()), &[26, 1, b'w']),
         (OpError::WindowKept(WindowId(9)), &[27, 9]),
     ] {
-        check(error, &[&[34], bytes].concat());
+        check(error, &[&[35], bytes].concat());
     }
     check(
         Mutation::Announce {
