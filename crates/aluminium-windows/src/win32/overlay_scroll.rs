@@ -210,6 +210,33 @@ fn extent(shared: &Rc<Win32Content>, id: WidgetId, kind: WidgetKind, hwnd: HWND)
     }
 }
 
+/// Whether text area `id` has more lines than it shows.
+pub(super) fn has_more_lines(shared: &Rc<Win32Content>, id: WidgetId) -> bool {
+    let hwnd = match shared.try_state() {
+        Ok(st) => st.widgets.get(&id.0).map(|w| w.hwnd),
+        Err(_) => None,
+    };
+    let of = |hwnd| extent(shared, id, WidgetKind::TextArea, hwnd);
+    hwnd.and_then(of).is_some_and(Extent::overflows)
+}
+
+/// Scroll text area `id` down by the whole lines in `by` pixels: those that are left.
+pub(super) fn scroll_lines(shared: &Rc<Win32Content>, id: WidgetId, by: i32) -> i32 {
+    let hwnd = match shared.try_state() {
+        Ok(st) => st.widgets.get(&id.0).map(|w| w.hwnd),
+        Err(_) => None,
+    };
+    let Some((hwnd, line)) = hwnd.and_then(|h| Some((h, super::subclass::line_height(h)?.max(1))))
+    else {
+        return 0;
+    };
+    if let Some(now) = extent(shared, id, WidgetKind::TextArea, hwnd).filter(|_| by / line != 0) {
+        let to = now.offset + by / line;
+        scroll_to(shared, id, WidgetKind::TextArea, hwnd, to);
+    }
+    by % line
+}
+
 fn scroll_to(shared: &Rc<Win32Content>, id: WidgetId, kind: WidgetKind, hwnd: HWND, to: i32) {
     match kind {
         WidgetKind::Scroll => super::frames::scroll_to(shared, id, to),

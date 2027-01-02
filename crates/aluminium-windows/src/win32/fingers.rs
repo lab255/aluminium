@@ -8,10 +8,11 @@
 //!
 //! * the pull goes to the innermost of what is round the finger that has more than it
 //!   shows, and only in the directions that it has more in;
-//! * what pulls by itself (a slider, a text area, a divider, a scroll indicator) keeps
-//!   the finger;
+//! * what pulls by itself (a slider, a divider, a scroll indicator) keeps the finger, and
+//!   so does a text area for a pull sideways, which selects;
 //! * what does not pull gets the finger as the mouse, as before.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{WidgetId, WidgetKind};
@@ -25,7 +26,7 @@ use windows::Win32::UI::Input::Touch::{
     CloseGestureInfoHandle, GetGestureInfo, SetGestureConfig, GESTURECONFIG, GESTUREINFO,
     GESTURENOTIFYSTRUCT, GID_PAN, HGESTUREINFO,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetParent;
+use windows::Win32::UI::WindowsAndMessaging::{GetParent, WM_GESTURE, WM_GESTURENOTIFY};
 
 // The `windows` crate has none of these (`winuser.h`): what a window wants of a pull,
 const GC_PAN: u32 = 0x1;
@@ -42,6 +43,8 @@ const GF_END: u32 = 0x4;
 pub(super) enum Pulled {
     Table(WidgetId),
     Scroll(WidgetId),
+    /// A text area, which goes by whole lines: the pixels since the last one.
+    Lines(WidgetId, i32),
 }
 
 /// In which directions something has more than it shows.
@@ -97,12 +100,22 @@ fn pulled_from(
             Some((
                 _,
                 WidgetKind::Slider
-                | WidgetKind::TextArea
                 | WidgetKind::LogView
                 | WidgetKind::SplitView
                 | WidgetKind::WebView
                 | WidgetKind::CellGrid,
             )) => return Err(Kept),
+            // Sideways a finger selects there.
+            Some((id, WidgetKind::TextArea)) => {
+                let more = super::overlay_scroll::has_more_lines(shared, id);
+                let ways = Ways {
+                    down: more,
+                    along: false,
+                };
+                return more
+                    .then_some(Some((Pulled::Lines(id, 0), ways)))
+                    .ok_or(Kept);
+            }
             _ => {}
         }
         // SAFETY: a plain query.
@@ -129,9 +142,16 @@ pub(super) fn lands(shared: &Rc<Win32Content>, lparam: LPARAM) {
     shared
         .pull
         .set(pulled.map(|(of, ways)| Pull { of, at, ways }));
+    ask(target, ways);
+}
+
+/// Ask for the pulls in `ways` that a finger on window `target` makes. In the others it
+/// goes on as the mouse.
+fn ask(target: HWND, ways: Ways) {
+    let any = ways != Ways::default();
     let all = [
-        (pulled.is_some(), GC_PAN),
-        (pulled.is_some(), GC_PAN_WITH_INERTIA),
+        (any, GC_PAN),
+        (any, GC_PAN_WITH_INERTIA),
         (ways.down && ways.along, GC_PAN_WITH_GUTTER),
         (ways.down, GC_PAN_WITH_SINGLE_FINGER_VERTICALLY),
         (ways.along, GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY),
@@ -160,6 +180,18 @@ pub(super) fn lands(shared: &Rc<Win32Content>, lparam: LPARAM) {
 /// `WM_GESTURE`: the finger pulls, or its swing goes on. `None`: it is not ours.
 pub(super) fn pulls(shared: &Rc<Win32Content>, lparam: LPARAM) -> Option<LRESULT> {
     let pull = shared.pull.get()?;
+    let (now, by) = step(pull.at, lparam)?;
+    shared.pull.set(now.map(|at| Pull { at, ..pull }));
+    let down = if pull.ways.down { by.1 } else { 0 };
+    let along = if pull.ways.along { by.0 } else { 0 };
+    go(shared, pull.of, down, along);
+    Some(LRESULT(0))
+}
+
+/// How far what a finger pulls goes with the message of `lparam`, pixels along and down,
+/// and where the finger is now; nowhere once the pull is over. It was at `last`. `None`:
+/// it is no pull.
+fn step(last: POINTS, lparam: LPARAM) -> Option<(Option<POINTS>, (i32, i32))> {
     let handle = HGESTUREINFO(lparam.0 as *mut _);
     let mut told = GESTUREINFO {
         cbSize: std::mem::size_of::<GESTUREINFO>() as u32,
@@ -172,27 +204,57 @@ pub(super) fn pulls(shared: &Rc<Win32Content>, lparam: LPARAM) -> Option<LRESULT
     }
     // SAFETY: what is used here is closed here.
     let _ = unsafe { CloseGestureInfoHandle(handle) };
-    let (flags, at) = (told.dwFlags, told.ptsLocation);
-    let over = flags & GF_END != 0;
-    shared.pull.set((!over).then_some(Pull { at, ..pull }));
+    let at = told.ptsLocation;
+    let by = (
+        i32::from(last.x) - i32::from(at.x),
+        i32::from(last.y) - i32::from(at.y),
+    );
     // The first one is at the place that it is a pull from.
-    if flags & GF_BEGIN == 0 {
-        let by = (
-            i32::from(pull.at.x) - i32::from(at.x),
-            i32::from(pull.at.y) - i32::from(at.y),
-        );
-        let (down, along) = (
-            if pull.ways.down { by.1 } else { 0 },
-            if pull.ways.along { by.0 } else { 0 },
-        );
-        go(shared, pull.of, down, along);
+    let by = if told.dwFlags & GF_BEGIN == 0 {
+        by
+    } else {
+        (0, 0)
+    };
+    Some(((told.dwFlags & GF_END == 0).then_some(at), by))
+}
+
+thread_local! {
+    /// Where the finger that pulls in a popup was last, pixels.
+    static IN_POPUP: Cell<Option<POINTS>> = const { Cell::new(None) };
+}
+
+/// The same for a popup that scrolls up and down by itself (an open menu, a drawn
+/// alert), which has `more` than it shows: the pixels it goes down with this message.
+/// `None`: the message goes on to Windows.
+pub(super) fn in_popup(msg: u32, lparam: LPARAM, more: impl FnOnce() -> bool) -> Option<i32> {
+    match msg {
+        WM_GESTURENOTIFY => {
+            // SAFETY: what the message points at, for its length.
+            let told = unsafe { (lparam.0 as *const GESTURENOTIFYSTRUCT).as_ref() }?;
+            let ways = Ways {
+                down: more(),
+                along: false,
+            };
+            IN_POPUP.set(ways.down.then_some(told.ptsLocation));
+            ask(told.hwndTarget, ways);
+            None
+        }
+        WM_GESTURE => {
+            let (now, (_, down)) = step(IN_POPUP.get()?, lparam)?;
+            IN_POPUP.set(now);
+            Some(down)
+        }
+        _ => None,
     }
-    Some(LRESULT(0))
 }
 
 /// What was pulled goes `down` and `along` by so many pixels, if it is there and in
 /// reach: a dialog may have come over it.
 fn go(shared: &Rc<Win32Content>, of: Pulled, down: i32, along: i32) {
+    let behind = |id| match shared.try_state() {
+        Ok(st) => super::widget_keys::behind_modal(&st, id),
+        Err(_) => true,
+    };
     match of {
         Pulled::Table(id) => {
             if table::in_reach(shared, id) {
@@ -205,13 +267,19 @@ fn go(shared: &Rc<Win32Content>, of: Pulled, down: i32, along: i32) {
                 }
             }
         }
+        Pulled::Lines(id, rest) => {
+            if behind(id) {
+                return;
+            }
+            let rest = super::overlay_scroll::scroll_lines(shared, id, rest + down);
+            if let Some(pull) = shared.pull.get().filter(|pull| pull.of == of) {
+                let of = Pulled::Lines(id, rest);
+                shared.pull.set(Some(Pull { of, ..pull }));
+            }
+        }
         Pulled::Scroll(id) => {
-            let behind = match shared.try_state() {
-                Ok(st) => super::widget_keys::behind_modal(&st, id),
-                Err(_) => true,
-            };
             let now = super::frames::snapshot_scroll(shared, id);
-            if let Some((offset, ..)) = now.filter(|_| !behind && down != 0) {
+            if let Some((offset, ..)) = now.filter(|_| !behind(id) && down != 0) {
                 super::frames::scroll_to(shared, id, offset + down);
             }
         }

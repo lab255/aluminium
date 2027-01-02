@@ -86,9 +86,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DLGTEMPLATE, DM_GETDEFID, GWLP_USERDATA, HMENU, IDCANCEL, MSG, SWP_NOACTIVATE, SWP_NOZORDER,
     SW_SHOW, SW_SHOWNOACTIVATE, UISF_HIDEFOCUS, WA_INACTIVE, WINDOW_EX_STYLE,
     WINDOW_LONG_PTR_INDEX, WINDOW_STYLE, WM_ACTIVATE, WM_CHAR, WM_COMMAND, WM_CTLCOLORBTN,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_INITDIALOG,
-    WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_PRINTCLIENT, WM_QUERYUISTATE,
-    WM_SETFONT, WM_TIMER, WS_CHILD, WS_CLIPCHILDREN, WS_GROUP, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GESTURE, WM_GESTURENOTIFY,
+    WM_GETOBJECT, WM_INITDIALOG, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NOTIFY, WM_PAINT,
+    WM_PRINTCLIENT, WM_QUERYUISTATE, WM_SETFONT, WM_TIMER, WS_CHILD, WS_CLIPCHILDREN, WS_GROUP,
+    WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 /// The control ids of the parts that are not buttons (a button's id is
@@ -1885,6 +1886,13 @@ fn message(
             result(hwnd, value.0)
         }
         WM_ERASEBKGND => Some(1),
+        WM_GESTURENOTIFY | WM_GESTURE => {
+            let now = with_drawn(shared, hwnd, |d| (d.scroll, d.layout.overflow > 0));
+            let (scroll, more) = now?;
+            let by = super::fingers::in_popup(msg, lparam, || more)?;
+            scroll_to(shared, hwnd, scroll + by);
+            result(hwnd, 0)
+        }
         WM_MOUSEWHEEL => {
             wheel(shared, hwnd, wparam);
             result(hwnd, 0)

@@ -440,6 +440,15 @@ fn in_a_short_window_the_buttons_show_and_the_rest_scrolls() {
     let (top, _) = parts_of(&shared, popup).unwrap();
     assert_eq!(top.title, layout.title, "to the top");
 
+    // A finger, which presses nothing.
+    let from = super::tests_touch::middle(parts[1]);
+    super::tests_touch::pull(&mut driver, from, (0, -60));
+    let (pulled, _) = parts_of(&shared, popup).unwrap();
+    assert!(pulled.title.y < layout.title.y, "a finger scrolls it");
+    assert!(alive(popup));
+    key(&mut driver, VK_HOME.0);
+    driver.pump(SETTLE);
+
     // The wheel, three notches down over the card.
     let centre = (client.left + client.right) / 2 + (((client.top + client.bottom) / 2) << 16);
     // SAFETY: a post to a live window of this thread.

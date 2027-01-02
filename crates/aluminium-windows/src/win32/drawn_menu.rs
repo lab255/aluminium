@@ -84,12 +84,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     UnhookWindowsHookEx, UpdateLayeredWindow, CWPSTRUCT, HHOOK, HTCLIENT, HTTRANSPARENT, IDC_ARROW,
     MA_NOACTIVATE, MSG, PM_REMOVE, SPI_GETMENUSHOWDELAY, SW_SHOWNOACTIVATE,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, WH_CALLWNDPROC, WH_GETMESSAGE,
-    WM_CAPTURECHANGED, WM_CHAR, WM_DESTROY, WM_GETOBJECT, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST,
-    WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEFIRST,
-    WM_MOUSEHWHEEL, WM_MOUSELAST, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_NCMOUSEMOVE,
-    WM_NCXBUTTONDBLCLK, WM_NULL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    WM_CAPTURECHANGED, WM_CHAR, WM_DESTROY, WM_GESTURE, WM_GESTURENOTIFY, WM_GETOBJECT, WM_KEYDOWN,
+    WM_KEYFIRST, WM_KEYLAST, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEFIRST, WM_MOUSEHWHEEL, WM_MOUSELAST, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCHITTEST, WM_NCMOUSEMOVE, WM_NCXBUTTONDBLCLK, WM_NULL, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 /// The popups' class.
@@ -1954,12 +1954,20 @@ fn rested(shared: &Rc<Shared>) {
 
 /// Scroll `level` by `rows` rows.
 fn scroll_by(shared: &Rc<Shared>, level: usize, rows: f32) -> bool {
+    let row = {
+        let menus = shared.drawn_menus.borrow();
+        let open = menus.open.as_ref();
+        open.map(|open| to_px(open.look.menu.item_height, open.dpi))
+    };
+    row.is_some_and(|row| scroll_pixels(shared, level, (rows * row as f32).round() as i32))
+}
+
+fn scroll_pixels(shared: &Rc<Shared>, level: usize, by: i32) -> bool {
     let scrolled = {
         let mut menus = shared.drawn_menus.borrow_mut();
         let Some(open) = menus.open.as_mut() else {
             return false;
         };
-        let by = (rows * to_px(open.look.menu.item_height, open.dpi) as f32).round() as i32;
         let Some(l) = open.levels.get_mut(level) else {
             return false;
         };
@@ -2033,6 +2041,18 @@ fn menu_message(
         }
         m if m == query_message() && m != WM_NULL => Some(next_key(shared, hwnd, wparam, lparam)),
         WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
+        WM_GESTURENOTIFY | WM_GESTURE => {
+            let (level, more) = {
+                let menus = shared.drawn_menus.borrow();
+                let levels = &menus.open.as_ref()?.levels;
+                let level = levels.iter().position(|l| l.popup.0 == hwnd)?;
+                let l = &levels[level];
+                (level, l.view().max_scroll > 0)
+            };
+            let by = super::fingers::in_popup(msg, lparam, || more)?;
+            scroll_pixels(shared, level, by);
+            Some(LRESULT(0))
+        }
         // The shadow is not the menu: what is under it takes the pointer.
         WM_NCHITTEST => {
             let (x, y) = (signed_x(lparam), signed_y(lparam));

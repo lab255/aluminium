@@ -14,12 +14,13 @@ use super::tests::{nth, screen_rect, serial, start, window};
 use super::tests_drawn_menus::to_front;
 
 use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::UI::Controls::{EM_GETFIRSTVISIBLELINE, EM_GETSEL};
 use windows::Win32::UI::Input::Pointer::{
     InitializeTouchInjection, InjectTouchInput, POINTER_FLAGS, POINTER_FLAG_DOWN,
     POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
     POINTER_TOUCH_INFO, TOUCH_FEEDBACK_NONE,
 };
-use windows::Win32::UI::WindowsAndMessaging::PT_TOUCH;
+use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, PT_TOUCH};
 
 fn touch(at: POINT, flags: POINTER_FLAGS) -> windows::core::Result<()> {
     let mut contact = POINTER_TOUCH_INFO::default();
@@ -70,11 +71,11 @@ fn finger(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32), steps: i32,
     driver.run_for(Duration::from_millis(600));
 }
 
-fn pull(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32)) {
+pub(super) fn pull(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32)) {
     finger(driver, from, by, 12, false);
 }
 
-fn middle(hwnd: HWND) -> POINT {
+pub(super) fn middle(hwnd: HWND) -> POINT {
     let r = screen_rect(hwnd);
     POINT {
         x: (r.left + r.right) / 2,
@@ -82,7 +83,7 @@ fn middle(hwnd: HWND) -> POINT {
     }
 }
 
-fn tap(driver: &mut Win32TestDriver, at: POINT) {
+pub(super) fn tap(driver: &mut Win32TestDriver, at: POINT) {
     pull(driver, at, (0, 0));
 }
 
@@ -154,6 +155,37 @@ fn what_scrolls_follows_a_finger() {
         let back = at(&driver, id);
         assert!(back < down, "{name}: {back} after {down}");
     }
+}
+
+/// A text area goes by whole lines, and a pull sideways selects in it.
+#[test]
+fn a_text_area_follows_a_finger() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let text: String = (0..60).map(|i| format!("Line {i} has words\n")).collect();
+        TextArea::new().text(move || text.clone()).into()
+    }));
+    to_front(&mut driver);
+    let id = nth(&driver, WidgetKind::TextArea, 0);
+    let hwnd = driver.hwnd(id).unwrap();
+    // SAFETY: plain queries of a live window.
+    let ask = |msg| unsafe { SendMessageW(hwnd, msg, None, None) }.0;
+    let r = screen_rect(hwnd);
+    let from = POINT {
+        x: r.left + 30,
+        y: middle(hwnd).y,
+    };
+    pull(&mut driver, from, (0, -120));
+    let down = ask(EM_GETFIRSTVISIBLELINE);
+    assert!(down >= 3, "{down}");
+    pull(&mut driver, from, (0, 50));
+    assert!(ask(EM_GETFIRSTVISIBLELINE) < down);
+    let top = ask(EM_GETFIRSTVISIBLELINE);
+    pull(&mut driver, from, (60, 0));
+    let chosen = ask(EM_GETSEL);
+    assert!((chosen >> 16) & 0xffff > chosen & 0xffff, "{chosen:x}");
+    assert_eq!(ask(EM_GETFIRSTVISIBLELINE), top);
+    assert!(driver.take_error().is_none());
 }
 
 /// A table whose rows have a button, a field and a slider each.
