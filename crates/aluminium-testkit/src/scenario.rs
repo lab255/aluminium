@@ -32,6 +32,7 @@ use aluminium_core::inspect::{
     TableSelectionSnapshot, WidgetSnapshot,
 };
 use aluminium_core::protocol::{StatusItemId, ToolbarItemId};
+use aluminium_core::theme::ReturnKey;
 use aluminium_core::{
     AccessibilityAction, App, Appearance, Environment, Key, Modifiers, PointerButton, Rect,
     WidgetId, WidgetKind, WindowId,
@@ -483,7 +484,8 @@ pub enum Step {
     /// The URLs the app opened since [`Step::InterceptOpenUrl`], in order.
     ExpectOpenedUrls(Vec<String>),
     /// Press and release the primary pointer button at the centre of the
-    /// located widget, in its window's coordinates (where the target shows
+    /// located widget, to a whole point (a display's pointer goes to no
+    /// others), in its window's coordinates (where the target shows
     /// it, [`ScenarioTarget::window_frame`]). For what takes pointer events
     /// rather than clicks: a list row, located by its title, gets the press
     /// its label lets through.
@@ -615,6 +617,19 @@ pub enum Step {
     /// The located list's first rows in view are `keys`, in order; more
     /// may follow, as many as the platform's row height lets fit.
     ExpectTopRowsInView { list: Locator, keys: Vec<String> },
+    /// The located table is scrolled to its end: the last of its rows, which
+    /// `keys` has in order, are in view down to the very last, and as many
+    /// of them as the height of its rows lets fit, which each platform has
+    /// of its own.
+    ExpectEndRowsInView { list: Locator, keys: Vec<String> },
+    /// The located text, by what Return does on this platform
+    /// ([`ScenarioTarget::return_key`]): `default_button` where it goes to
+    /// the default button, `focused_control` where a focused button takes it.
+    ExpectTextByReturnKey {
+        target: Locator,
+        default_button: String,
+        focused_control: String,
+    },
     /// Ask for the context menu of the located list's row `key`, as a
     /// secondary click on it: a logical-row operation, on the composed
     /// `List` and on a native table alike.
@@ -874,6 +889,18 @@ impl fmt::Display for Step {
             Step::ExpectTopRowsInView { list, keys } => {
                 write!(f, "expect {list} to show rows {keys:?} first")
             }
+            Step::ExpectEndRowsInView { list, keys } => {
+                write!(f, "expect {list} at the end of rows {keys:?}")
+            }
+            Step::ExpectTextByReturnKey {
+                target,
+                default_button,
+                focused_control,
+            } => write!(
+                f,
+                "expect {target} text {default_button:?} if Return is the default button's, \
+                 {focused_control:?} if it is the focused control's"
+            ),
             Step::ContextClickRow { list, key } => {
                 write!(f, "ask for the context menu of row {key:?} of {list}")
             }
@@ -1534,6 +1561,30 @@ impl Scenario {
         })
     }
 
+    /// Expect a table to be scrolled to the end of its rows, which are
+    /// `keys` ([`Step::ExpectEndRowsInView`]).
+    pub fn expect_end_rows_in_view(self, list: impl Into<Locator>, keys: &[&str]) -> Self {
+        self.step(Step::ExpectEndRowsInView {
+            list: list.into(),
+            keys: keys.iter().map(|k| k.to_string()).collect(),
+        })
+    }
+
+    /// Expect `target`'s text by the platform's rule for Return
+    /// ([`Step::ExpectTextByReturnKey`]).
+    pub fn expect_text_by_return_key(
+        self,
+        target: impl Into<Locator>,
+        default_button: &str,
+        focused_control: &str,
+    ) -> Self {
+        self.step(Step::ExpectTextByReturnKey {
+            target: target.into(),
+            default_button: default_button.to_string(),
+            focused_control: focused_control.to_string(),
+        })
+    }
+
     pub fn expect_clipboard(self, text: Option<&str>) -> Self {
         self.step(Step::ExpectClipboard(text.map(str::to_string)))
     }
@@ -2010,6 +2061,20 @@ pub trait ScenarioTarget {
         Err(crate::native::hooks::missing_readback_named(
             "table_selection",
         ))
+    }
+
+    /// The height that table `id` has for its rows: its frame's, as this
+    /// target shows it, without the header. The default cannot say.
+    fn table_room(&self, id: WidgetId) -> Result<f32, String> {
+        let _ = id;
+        Err(crate::native::hooks::missing_readback_named("table_room"))
+    }
+
+    /// Who has Return on the platform whose rules apply: the one of the
+    /// metrics that the target's core runs on. The default is that of the
+    /// core's own metrics.
+    fn return_key(&self) -> ReturnKey {
+        ReturnKey::DefaultButton
     }
 
     /// The indexes of the rows table `id` shows now, top to bottom. The
@@ -2642,7 +2707,9 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             Step::PointerClick { target: locator } => (|| {
                 let id = locator.resolve(&target.tree())?;
                 let (window, frame) = target.window_frame(id)?;
-                let (x, y) = (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
+                // At a whole point: a display's pointer goes to no others.
+                let middle = |at: f32, length: f32| (at + length / 2.0).round();
+                let (x, y) = (middle(frame.x, frame.width), middle(frame.y, frame.height));
                 let press = PointerPress::new(aluminium_core::PointerButton::Primary);
                 target.input(&Input::PointerDown {
                     window,
@@ -3121,6 +3188,22 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                     ))
                 }
             })(),
+            Step::ExpectEndRowsInView { list, keys } => (|| {
+                let id = list.resolve(&target.tree())?;
+                crate::logical_rows::at_the_end(&*target, id, keys)
+            })(),
+            Step::ExpectTextByReturnKey {
+                target: locator,
+                default_button,
+                focused_control,
+            } => {
+                let want = match target.return_key() {
+                    ReturnKey::FocusedControl => focused_control,
+                    _ => default_button,
+                };
+                let (tree, want) = (target.tree(), Expect::Text(want.clone()));
+                (locator.resolve(&tree)).and_then(|id| want.check_in(&tree, id))
+            }
             Step::ContextClickRow { list, key } => list
                 .resolve(&target.tree())
                 .and_then(|id| crate::logical_rows::context_click_row(&mut *target, id, key)),

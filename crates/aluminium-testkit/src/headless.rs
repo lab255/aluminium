@@ -801,6 +801,14 @@ impl ScenarioTarget for HeadlessTarget {
         aluminium_core::inspect::BackendTestDriver::table_selection(&self.ui, id)
     }
 
+    fn table_room(&self, id: WidgetId) -> Result<f32, String> {
+        Ok(self.window_frame(id)?.1.height - self.table_header(id)?)
+    }
+
+    fn return_key(&self) -> aluminium_core::theme::ReturnKey {
+        self.ui.core().return_key()
+    }
+
     fn table_rows_in_view(&self, id: WidgetId) -> Result<Vec<u32>, String> {
         if !self.ui.has_table(id) {
             return Err(format!("{id} is not a table"));
@@ -967,6 +975,18 @@ impl ScenarioTarget for HeadlessTarget {
 }
 
 impl HeadlessTarget {
+    /// The height of table `id`'s header in the theme there.
+    pub(crate) fn table_header(&self, id: WidgetId) -> Result<f32, String> {
+        use aluminium_core::theme::{table_header_height, TextRole, ThemePlace};
+        if !self.ui.has_table(id) {
+            return Err(format!("{id} is not a table"));
+        }
+        let theme = self.ui.core().theme_at(ThemePlace::Widget(id));
+        let theme = theme.ok_or_else(|| format!("no theme at {id}"))?;
+        let body = theme.type_style(TextRole::Body);
+        Ok(table_header_height(theme.theme(), &body))
+    }
+
     fn text_input(&self, id: WidgetId) -> Result<&FakeWidget, String> {
         let w = self.widget(id)?;
         refuse_if_disabled(id, w.enabled, &NativeAction::Focus)?;

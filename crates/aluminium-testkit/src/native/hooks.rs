@@ -30,7 +30,7 @@
 //! | `fn button_style(&self, id: WidgetId) -> Option<ButtonStyle>` | [`Field::ButtonStyle`] |
 //! | `fn indeterminate(&self, id: WidgetId) -> Option<bool>` | [`Field::Indeterminate`] |
 //! | `fn opacity(&self, id: WidgetId) -> Option<f64>` | [`Field::Opacity`] (or `f32`) |
-//! | `fn scroll_bars(&self, id: WidgetId) -> Option<ScrollBars>` | [`Field::ScrollBars`] (only for a backend that honours `Overlay` or `Classic`) |
+//! | `fn scroll_bars(&self, id: WidgetId) -> Option<ScrollBars>` | [`Field::ScrollBars`] (asked for the presentations that the backend honours) |
 //! | `fn type_in_toolbar_search(&mut self, window: WindowId, item: ToolbarItemId, text: &str) -> Result<(), String>` | [`Step::TypeInToolbarSearch`](crate::Step::TypeInToolbarSearch) on a native toolbar (through the `by_name!` adapter) |
 //!
 //! The readback hooks return `None` when the property does not apply to
