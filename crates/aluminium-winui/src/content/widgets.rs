@@ -10,7 +10,7 @@ use aluminium_core::protocol::{
     AccessibilityRole, ButtonRole, CellKey, ColorValue, Event, Key, ModalToolbar, Modifiers,
     Mutation, NativeParent, Prop, Rect, Rgba, Shortcut, TableLook, WidgetId, WidgetKind, WindowId,
 };
-use aluminium_windows::line::{focused_key, Bounds, Focused, FocusedKey, KeyButton, Shell};
+use aluminium_windows::line::{Bounds, Focused, KeyButton, Shell};
 use aluminium_windows::table_rules::table_of;
 use aluminium_windows::web_view;
 use windows::Win32::Foundation::{POINT, RECT};
@@ -856,14 +856,6 @@ pub(super) fn owns_return(kind: WidgetKind, key: Key, modifiers: Modifiers) -> b
     matches!(kind, WidgetKind::Button | WidgetKind::Select)
         && key == Key::Enter
         && modifiers.is_empty()
-}
-
-/// Whether the page with the focus has `key` before the window does: what one
-/// types and edits with, Space and Return. It does not say whether it used them.
-pub(super) fn page_owns(key: Key, modifiers: Modifiers) -> bool {
-    let edits = focused_key(WidgetKind::TextArea, key, modifiers) == FocusedKey::Consumed;
-    let presses = matches!(key, Key::Enter | Key::Space);
-    edits || (presses && (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT)
 }
 
 /// The buttons of `window` that a key can click, in document order: a surface

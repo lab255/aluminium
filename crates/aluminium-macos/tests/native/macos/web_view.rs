@@ -46,6 +46,7 @@ pub const TESTS: &[(&str, fn())] = &[
         web_shortcuts_native_history,
     ),
     ("web_view::web_shortcuts_fallback", web_shortcuts_fallback),
+    ("web_view::web_keys_order", web_keys_order),
     (
         "web_view::web_shortcuts_composition",
         web_shortcuts_composition,
@@ -1940,6 +1941,56 @@ fn web_shortcuts_fallback() {
     send(&mut p, 'a', Modifiers::PRIMARY);
     expect_keys(&mut p, "a");
     assert_eq!(calls.get(), 1);
+}
+
+/// Command shortcuts of the app come before the page. Its others, and Escape
+/// for the Cancel button, come after it, if the page has no use for them.
+fn web_keys_order() {
+    use aluminium_core::Shortcut;
+    let (saved, other) = (
+        Rc::new(std::cell::Cell::new(0)),
+        Rc::new(std::cell::Cell::new(0)),
+    );
+    let (s, o) = (saved.clone(), other.clone());
+    let app = App::new().menu_bar(move || {
+        let item = |of: &Rc<std::cell::Cell<i32>>, shortcut| {
+            let of = of.clone();
+            MenuItem::new("Item", move || of.set(of.get() + 1)).shortcut(shortcut)
+        };
+        let control = Shortcut::new(Key::Character('j'), Modifiers::CONTROL);
+        let file = Menu::new("File").item(item(&s, Shortcut::primary('s')));
+        let plain = item(&o, Shortcut::new(Key::F(8), Modifiers::NONE));
+        MenuBar::new().menu(file.item(item(&o, control)).item(plain))
+    });
+    let mut p = open_with_app(None, ButtonRole::Cancel, app, false);
+    let cancelled = Rc::new(std::cell::Cell::new(0));
+    let n = cancelled.clone();
+    *p.action.borrow_mut() = Some(Box::new(move || n.set(n.get() + 1)));
+    p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+    p.js(
+        "window.keys = []; document.addEventListener('keydown', e => { \
+            keys.push(e.key); if (window.veto) e.preventDefault(); }); 'ok'",
+    );
+    for (page_uses, apps) in [("true", 0), ("false", 1)] {
+        p.js(&format!("window.veto = {page_uses}"));
+        for (key, modifiers, name) in [
+            (Key::Escape, Modifiers::NONE, "Escape"),
+            (Key::Character('j'), Modifiers::CONTROL, "j"),
+            (Key::F(8), Modifiers::NONE, "F8"),
+        ] {
+            cancelled.set(0);
+            other.set(0);
+            p.driver.key_press(p.window, key, modifiers).unwrap();
+            expect_keys(&mut p, name);
+            let did = cancelled.get() + other.get();
+            assert_eq!(did, apps, "{name}, which the page uses: {page_uses}");
+        }
+        saved.set(0);
+        send(&mut p, 's', Modifiers::PRIMARY);
+        p.settle(Duration::from_millis(300));
+        expect_keys(&mut p, "");
+        assert_eq!(saved.get(), 1, "Command+S");
+    }
 }
 
 fn web_shortcuts_native_history() {

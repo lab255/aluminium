@@ -8,6 +8,8 @@
 //!   the host moves focus into the page (`MoveFocus`), web content keeps
 //!   it (the focus reporter treats a web view as focusable), and tabbing
 //!   out of the page continues to the window's next or previous tab stop.
+//! * **Keys.** The app's commands work while a page has the focus: a key
+//!   that may be one comes here before the page gets it ([`key`]).
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -24,9 +26,9 @@ use super::Win32Content;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, FocusChangedEventHandler,
-    MoveFocusRequestedEventHandler,
+    AcceleratorKeyPressedEventHandler, CoreWebView2EnvironmentOptions,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    FocusChangedEventHandler, MoveFocusRequestedEventHandler,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{GetLastError, E_POINTER, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -34,8 +36,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetAncestor, GetClientRect, GetWindowLongPtrW, IsChild, IsWindowVisible,
     KillTimer, RegisterClassW, SetTimer, SetWindowLongPtrW, CREATESTRUCTW, GA_ROOT, GWLP_USERDATA,
-    WINDOW_STYLE, WM_GETOBJECT, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_SETFOCUS, WM_SHOWWINDOW,
-    WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_TABSTOP, WS_VISIBLE,
+    MSG, WINDOW_STYLE, WM_GETOBJECT, WM_KEYDOWN, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_SETFOCUS,
+    WM_SHOWWINDOW, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
+    WS_TABSTOP, WS_VISIBLE,
 };
 
 /// The host window's class.
@@ -158,6 +161,10 @@ impl PageHost for Win32Content {
             );
             let _ = controller.add_LostFocus(
                 &FocusChangedEventHandler::create(web_view::bare_handler(&weak, id, lost_focus)),
+                &mut token,
+            );
+            let _ = controller.add_AcceleratorKeyPressed(
+                &AcceleratorKeyPressedEventHandler::create(web_view::handler(&weak, id, key)),
                 &mut token,
             );
             let mut rect = RECT::default();
@@ -409,4 +416,37 @@ fn got_focus(shared: &Rc<Win32Content>, id: WidgetId) {
 
 fn lost_focus(shared: &Rc<Win32Content>, _id: WidgetId) {
     shared.shell.deliver_queued();
+}
+
+/// A key is about to go to the page of `id`: one pressed with Ctrl or Alt, one
+/// that types nothing, or Escape. WebView2 tells of no other. The browser waits
+/// for the answer.
+fn key(shared: &Rc<Win32Content>, id: WidgetId, args: ICoreWebView2AcceleratorKeyPressedEventArgs) {
+    let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+    let mut number = 0u32;
+    // SAFETY: out-parameters of a live event's arguments.
+    let read = unsafe {
+        args.KeyEventKind(&mut kind)
+            .and(args.VirtualKey(&mut number))
+    };
+    let message = match kind {
+        COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN => WM_KEYDOWN,
+        COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN => WM_SYSKEYDOWN,
+        _ => return,
+    };
+    let pressed = super::keyboard::pressed(&MSG {
+        message,
+        wParam: WPARAM(number as usize),
+        ..Default::default()
+    });
+    let window = {
+        let st = shared.try_state();
+        st.ok().and_then(|st| Some(st.widgets.get(&id.0)?.window))
+    };
+    if let (Ok(()), Some((key, modifiers)), Some(window)) = (read, pressed, window) {
+        if shared.shell.page_key(window, id, key, modifiers) {
+            // SAFETY: as above.
+            let _ = unsafe { args.SetHandled(true) };
+        }
+    }
 }

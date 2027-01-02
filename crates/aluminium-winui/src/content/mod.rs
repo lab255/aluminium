@@ -58,9 +58,9 @@ use aluminium_core::protocol::{
 use aluminium_core::theme::ReturnKey;
 use aluminium_core::{AluError, UiCore};
 use aluminium_windows::line::{
-    equivalent_button, focused_key, role_button, Began, Bounds, Content, Deliver, Edit, Enter,
-    Focused, FocusedKey, Held, Hold, InUse, KeyStep, Lent, Measuring, Modal, Offered, Place, Rest,
-    Shell, Strips, Turn,
+    equivalent_button, focused_key, page_owns, role_button, Began, Bounds, Content, Deliver, Edit,
+    Enter, Focused, FocusedKey, Held, Hold, InUse, KeyStep, Lent, Measuring, Modal, Offered, Place,
+    Rest, Shell, Strips, Turn,
 };
 
 use self::menu_keys::MenuKeys;
@@ -764,8 +764,7 @@ impl Content for WinUiContent {
                     (self.shell).emit_key(window, id, Some(down), key, modifiers, rest);
                     return Offered::Used;
                 }
-                let of_page =
-                    widget.kind == WidgetKind::WebView && widgets::page_owns(key, modifiers);
+                let of_page = widget.kind == WidgetKind::WebView && page_owns(key, modifiers);
                 if of_page || widgets::owns_return(widget.kind, key, modifiers) {
                     return Offered::Pass { walk: true };
                 }

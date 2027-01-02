@@ -42,7 +42,9 @@ use super::util::key;
 pub use crate::logic::{clamp_range, format_number, readable_on, step_number};
 /// The contract's table of who takes a key, and the buttons one clicks: the
 /// same for every content.
-pub use crate::logic::{equivalent_button, focused_key, role_button, FocusedKey, KeyButton};
+pub use crate::logic::{
+    equivalent_button, focused_key, page_owns, role_button, FocusedKey, KeyButton,
+};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
@@ -337,6 +339,9 @@ pub enum Rest {
     Steps,
     /// [`Content::declined`], the steps, and [`Content::untaken`].
     StepsThenUntaken,
+    /// What the window does with a key of a web page's (`keyboard::page_key`),
+    /// if the page can still have the focus.
+    OfPage,
 }
 
 /// Where the focus comes into the content ([`Content::enter`]).
@@ -504,6 +509,19 @@ impl Shell {
         let (whose, key) = ((window, widget), (key, modifiers));
         let waiting = super::keyboard::Waiting::now(self.shared(), whose, event, key, rest);
         super::dispatch::queue_key(self.shared(), waiting);
+    }
+
+    /// A key comes to the page of `widget` in `window`, which has the focus.
+    /// Whether the app has it, and the page does not get it: what it does
+    /// waits in the queue then.
+    pub(super) fn page_key(
+        &self,
+        window: WindowId,
+        widget: WidgetId,
+        key: Key,
+        modifiers: Modifiers,
+    ) -> bool {
+        super::keyboard::page_key(self.shared(), (window, widget), key, modifiers)
     }
 
     /// Ask for a turn, with nothing to tell.
