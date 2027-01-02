@@ -29,6 +29,10 @@ pub const CASES: &[Case] = &[
     ),
     ("the_ring_is_on_the_next_page_that_a_key_brings", next_page),
     (
+        "a_key_that_closes_a_dialog_brings_no_ring_to_where_the_app_goes",
+        closes_and_goes,
+    ),
+    (
         "a_key_that_is_let_go_in_another_window_is_over",
         let_go_elsewhere,
     ),
@@ -109,6 +113,12 @@ fn next_page() {
     }
 }
 
+fn closes_and_goes() {
+    for key in [Key::Escape, Key::Enter, Key::Space] {
+        ring_pages::check_close(&mut launch(ring_pages::closing_app()), key);
+    }
+}
+
 const SETTLE: Duration = Duration::from_millis(300);
 
 /// A key goes down in the window, the window loses the keyboard, and the key
@@ -177,27 +187,36 @@ fn let_go_elsewhere() {
 }
 
 /// The list of a drop-down is a popover of GTK's, and an alert is
-/// libadwaita's: the core counts neither.
+/// libadwaita's: the core counts neither. The app may move the focus as the
+/// alert is answered (`Ask and go`).
 fn closes_what_gtk_has() {
     let app = || {
         let window = || {
-            let ask = || {
+            let alert = || {
                 Alert::new("Sure?")
                     .action(AlertAction::cancel())
                     .action(AlertAction::default("Go"))
-                    .show()
             };
+            let field = FocusHandle::new();
+            let to = field.clone();
+            let goes = move || {
+                let to = to.clone();
+                alert().on_choose(move |_| to.focus()).show();
+            };
+            let surface = Surface::new().width(200.0).height(40.0).focusable(true);
             let drop = Select::new(["One", "Two"]).a11y_label("Drop");
             Column::new()
                 .padding(16.0)
                 .gap(12.0)
                 .child(drop)
-                .child(Button::new("Ask").on_click(ask))
+                .child(Button::new("Ask").on_click(move || alert().show()))
+                .child(Button::new("Ask and go").on_click(goes))
+                .child(surface.a11y_label("Field").focus_handle(&field))
                 .into()
         };
         App::new().window(Window::new("Close", window).size(600.0, 420.0))
     };
-    for name in ["Drop", "Ask"] {
+    for name in ["Drop", "Ask", "Ask and go"] {
         for key in [Key::Enter, Key::Space, Key::Escape] {
             let mut d = launch(app());
             d.click(EMPTY);
@@ -207,7 +226,11 @@ fn closes_what_gtk_has() {
             d.pump(SETTLE);
             d.key(key, Modifiers::NONE);
             d.run_for(Duration::from_millis(900));
-            assert_eq!(d.focus(), Some(id), "{name}, {key:?}: it is closed");
+            let on = match name {
+                "Ask and go" => find(&d, "Field"),
+                _ => Some(id),
+            };
+            assert_eq!(d.focus(), on, "{name}, {key:?}: it is closed");
             assert_eq!(d.ring(), None, "{name}, {key:?}");
         }
     }
