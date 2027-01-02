@@ -21,9 +21,13 @@ use super::table::input::{self as table, Scroll};
 use super::util::key;
 use super::Win32Content;
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINTS};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINTS};
 use windows::Win32::UI::Input::Touch::GESTURENOTIFYSTRUCT;
-use windows::Win32::UI::WindowsAndMessaging::GetParent;
+use windows::Win32::UI::WindowsAndMessaging::{GetParent, GetPropW, SetPropW};
+
+/// On a window that was asked for pulls.
+const ASKED: PCWSTR = w!("AluminiumPullsAsked");
 
 /// What a finger pulls.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -112,16 +116,25 @@ pub(super) fn lands(shared: &Rc<Win32Content>, lparam: LPARAM) {
     };
     let (target, at) = (told.hwndTarget, told.ptsLocation);
     shared.pull.set(None);
-    if !super::set_aside::in_reach(shared, target) {
-        return;
-    }
-    let Ok(pulled) = pulled_from(shared, target, at) else {
-        return;
+    let in_reach = super::set_aside::in_reach(shared, target);
+    let pulled = match in_reach.then(|| pulled_from(shared, target, at)) {
+        Some(Ok(pulled)) => pulled,
+        // The finger is not ours, and a window keeps what it was asked for an earlier
+        // one: it is asked for no pull. One that was never asked is as Windows has it,
+        // which a log view scrolls by.
+        // SAFETY: a plain query on a live window.
+        None | Some(Err(Kept)) => match unsafe { GetPropW(target, ASKED) }.is_invalid() {
+            true => return,
+            false => None,
+        },
     };
     let ways = pulled.map_or(Ways::default(), |(_, ways)| ways);
     shared
         .pull
         .set(pulled.map(|(of, ways)| Pull { of, at, ways }));
+    // SAFETY: a live window of this thread, and a mark that is never followed and goes
+    // with it.
+    let _ = unsafe { SetPropW(target, ASKED, Some(HANDLE(std::ptr::dangling_mut()))) };
     ask(target, ways);
 }
 
