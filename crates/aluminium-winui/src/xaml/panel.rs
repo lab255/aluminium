@@ -365,6 +365,11 @@ impl IAutomationPeerOverrides_Impl for Peer_Impl {
         let parts = self.parts.get();
         Ok(match parts.option() {
             Some(_) => AutomationControlType::RadioButton,
+            None if parts.role() == AccessibilityRole::Separator
+                && parts.said().range.is_some() =>
+            {
+                AutomationControlType::Thumb
+            }
             None => control_type(parts.role()).0,
         })
     }

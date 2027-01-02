@@ -1166,7 +1166,12 @@ fn launch_native(app: App, mode: Mode) -> Result<aluminium_testkit::native::Nati
     launch_with_metrics(app, controls)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "ios"))]
+#[cfg(target_os = "linux")]
+fn launch_native(app: App, _: Mode) -> Result<aluminium_testkit::native::NativeDriver, String> {
+    aluminium_testkit::native::launch_with_metrics(app)
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn launch_native(app: App, _: Mode) -> Result<aluminium_testkit::native::NativeDriver, String> {
     aluminium_testkit::native::launch(app)
 }

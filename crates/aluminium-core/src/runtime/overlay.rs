@@ -9,6 +9,7 @@
 
 use super::context::{CURRENT_CORE, CURRENT_WINDOW_ID};
 use super::focus::FocusHandle;
+use super::focus_ring::SurfaceCounts;
 use super::modal_focus::{ModalFocus, ModalState, ReturnTo};
 use super::mount::{insert_node, set_host, spawn_dyn_effect};
 use super::tree::NodeId;
@@ -302,6 +303,22 @@ impl OverlayMount {
         })
     }
 
+    pub(crate) fn is_modal(&self) -> bool {
+        self.returns.is_some()
+    }
+
+    /// Count this dialog or popover ([`SurfaceCounts`]).
+    pub(crate) fn count(&self, count: impl FnOnce(&mut SurfaceCounts)) {
+        if let Some(core) = self.core.upgrade() {
+            if let Ok(inner) = core.try_borrow() {
+                let surfaces = &inner.presentation.chrome.surfaces;
+                let mut now = surfaces.get();
+                count(&mut now);
+                surfaces.set(now);
+            }
+        }
+    }
+
     /// Run `refocus` at the end of the batch if nothing asked for by then
     /// can take the focus.
     pub(crate) fn or_else(&self, refocus: impl Fn() + 'static) {
@@ -463,6 +480,7 @@ pub(crate) fn mount_overlay(
     if let Ok(mut inner) = rc.try_borrow_mut() {
         inner.tree.focus_moves += 1;
     }
+    let is_modal = modal.is_some();
     let content = Rc::new(RefCell::new(content));
     let shown = Rc::downgrade(&content);
     let (scope, (host, open)) = run_in_scope(window_scope, || {
@@ -501,7 +519,7 @@ pub(crate) fn mount_overlay(
             returns: returns.clone(),
             anchor: None,
         });
-    Some(OverlayMount {
+    let mount = OverlayMount {
         core: Rc::downgrade(&rc),
         window: Some(window),
         content: shown,
@@ -509,7 +527,11 @@ pub(crate) fn mount_overlay(
         host: Some(host),
         opener,
         returns,
-    })
+    };
+    if is_modal {
+        mount.count(|surfaces| surfaces.opened += 1);
+    }
+    Some(mount)
 }
 
 /// Remove the (already empty) hosts of `window`'s closed overlays.

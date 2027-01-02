@@ -95,12 +95,20 @@ function read(dir, path) {
 
 /** Send each save of a file of the app, for as long as the worker lives. */
 async function follow(client, dir, options) {
-  const watcher = new Watcher(dir, options);
+  let watcher = new Watcher(dir, options);
+  let started = false;
   const saved = new Set(); // since the version that runs was made
   let failed = null; // the change that failed, if the last one did
   for (;;) {
     await sleep(watcher.pause());
     const status = await client.status();
+    if (started && !status.digest) {
+      // It had, but it did not come up. What was saved since may be the repair.
+      watcher = new Watcher(dir, options);
+      saved.clear();
+      failed = null;
+    }
+    started = !!status.digest;
     const changed = watcher.look(new Set(status.watched), performance.now());
     if (!changed) continue;
     if (!status.digest) {
@@ -130,8 +138,9 @@ async function follow(client, dir, options) {
       failed = result.outcome === 'applied' ? null : change;
       if (failed === null) saved.clear();
     } catch {
-      // It started, but not whole: an error in its first version.
-      await client.restart();
+      // It started, but not whole: an error in its first version. Unless it
+      // did not come up after all: then the app's process waits for a save.
+      if ((await client.status()).digest) await client.restart();
     }
   }
 }
@@ -174,7 +183,8 @@ const say = (line) => write(2, `${line}\n`);
 
 function print(name, client, dir) {
   let started = false;
-  client.on('status', ({ state }) => {
+  client.on('status', ({ state, digest }) => {
+    if (!digest) started = false;
     if (started || (state !== 'running' && state !== 'error')) return;
     started = true;
     say(`${name} dev: running; what you save shows at once`);

@@ -1,9 +1,11 @@
 //! `TextArea` in the real content, for `content_probe`: `area-text` (typing,
 //! the ends of lines, pasting, the caret), `area-keys`, `area-tab`,
-//! `area-writes` (an input method, writes of the app, a long text),
+//! `area-tab-dialog`, `-sheet`, `-popover` and `-above` (Tab in what is over the
+//! window), `area-writes` (an input method, writes of the app, a long text),
 //! `area-dialog`, `area-kept`, `area-scroll` and `area-looks`.
 
 use aluminium::protocol::{ScrollBars, TextTabKey};
+use aluminium_core::components::shell::{AlertAction, Dialog};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_A, VK_DOWN, VK_END, VK_HOME, VK_MENU, VK_RIGHT, VK_V, VK_Z,
@@ -12,6 +14,9 @@ use windows::Win32::UI::WindowsAndMessaging::SetTimer;
 
 use super::text_cases::{method, NAME, ORDER};
 use super::*;
+
+/// Where Tab is to come, and where with Shift: the driver has a thread of its own.
+static WAYS: Mutex<[&[&str]; 2]> = Mutex::new([&[], &[]]);
 
 /// `text` for the log: with its ends of lines, and a long one by its length.
 fn logged(text: &str) -> String {
@@ -602,6 +607,98 @@ pub fn writes() {
         wait(|| d.caret().0 == "x");
         check("the caret", d.caret().0 == "x", logged(&d.caret().0));
     });
+}
+
+/// A text area, and a surface that takes the focus.
+fn two_stops() -> Column {
+    let text = signal(String::new());
+    let pad = Surface::new().width(80.0).height(30.0).focusable(true);
+    let pad = pad.on_click(|| say("pressed"));
+    Column::new()
+        .width(300.0)
+        .child(TextArea::new().bind(text).height(80.0).test_id("note"))
+        .child(pad.test_id("pad"))
+}
+
+/// With what `over` shows over it.
+fn behind(over: impl FnOnce()) -> View {
+    over();
+    Column::new()
+        .child(plain("behind"))
+        .child(plain("other"))
+        .into()
+}
+
+/// Tab, pressed in "note", comes to each of `on`, and with Shift to each of
+/// `back`. What has no identifier of ours is "".
+fn goes(window: fn() -> View, on: &'static [&str], back: &'static [&str]) {
+    *WAYS.lock().unwrap() = [on, back];
+    let window = Window::new("Content", window).size(420.0, 420.0);
+    let done = run(App::new().window(window), WinUiBackend::new(), |d| {
+        d.settle();
+        d.click("note");
+        d.until("the area has the focus", || d.focused() == "note");
+        let [on, back] = *WAYS.lock().unwrap();
+        for to in on {
+            d.key(VK_TAB);
+            d.until(&format!("Tab to {to:?}"), || d.focused() == *to);
+        }
+        for to in back {
+            d.key_with(VK_TAB, VK_SHIFT);
+            d.until(&format!("back to {to:?}"), || d.focused() == *to);
+        }
+        let pressed = d.since(0).iter().any(|line| !line.starts_with("focus "));
+        check("none is pressed", !pressed, d.since(0));
+    });
+    check("the app ends well", done.is_ok(), done);
+}
+
+/// Tab from an area and from a surface goes round in the dialog they are in.
+pub fn tab_in_dialog() {
+    let window = || {
+        behind(|| {
+            let inside = || Column::new().child(plain("first")).child(two_stops());
+            show_modal_overlay(OverlayPlacement::Center, move || inside().into());
+        })
+    };
+    let back = &["pad", "note", "first", "pad"];
+    goes(window, &["pad", "first", "note", "pad", "first"], back);
+}
+
+/// So it does in a dialog with a title and buttons.
+pub fn tab_in_sheet() {
+    let window = || {
+        behind(|| {
+            let sheet = Dialog::new("Sheet", two_stops);
+            sheet.action(AlertAction::cancel()).show();
+        })
+    };
+    goes(
+        window,
+        &["pad", "", "note", "pad", ""],
+        &["pad", "note", ""],
+    );
+}
+
+/// A popover covers nothing: from its last one Tab goes on to the window.
+pub fn tab_in_popover() {
+    let window = || {
+        behind(|| {
+            Popover::new(|| two_stops().into()).show();
+        })
+    };
+    goes(window, &["pad", "behind", "other"], &["behind"]);
+}
+
+/// One over a dialog: on to the dialog, and never behind that.
+pub fn tab_in_popover_of_dialog() {
+    let window = || {
+        behind(|| {
+            show_modal_overlay(OverlayPlacement::Top, || plain("first").into());
+            Popover::new(|| two_stops().into()).show();
+        })
+    };
+    goes(window, &["pad", "first", "first"], &["first"]);
 }
 
 pub fn dialog() {

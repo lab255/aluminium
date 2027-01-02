@@ -58,9 +58,9 @@ use aluminium_core::protocol::{
 use aluminium_core::theme::ReturnKey;
 use aluminium_core::{AluError, UiCore};
 use aluminium_windows::line::{
-    equivalent_button, focused_key, role_button, Began, Bounds, Content, Deliver, Edit, Enter,
-    Focused, FocusedKey, Held, Hold, InUse, KeyStep, Lent, Measuring, Modal, Offered, Place, Rest,
-    Shell, Strips, Turn,
+    equivalent_button, focused_key, page_owns, role_button, Began, Bounds, Content, Deliver, Edit,
+    Enter, Focused, FocusedKey, Held, Hold, InUse, KeyStep, Lent, Measuring, Modal, Offered, Place,
+    Rest, Shell, Strips, Turn,
 };
 
 use self::menu_keys::MenuKeys;
@@ -381,10 +381,9 @@ impl WinUiContent {
     }
 
     /// The focus on, or `back`, from the control of `window` that has it.
-    fn step(&self, window: WindowId, back: bool) {
-        if let Some(window) = self.window(window) {
-            self.report(window.step(back));
-        }
+    /// Whether the key was of use.
+    fn step(&self, window: WindowId, back: bool) -> bool {
+        self.window(window).is_some_and(|window| window.step(back))
     }
 
     fn is_label(&self, id: WidgetId) -> bool {
@@ -764,8 +763,7 @@ impl Content for WinUiContent {
                     (self.shell).emit_key(window, id, Some(down), key, modifiers, rest);
                     return Offered::Used;
                 }
-                let of_page =
-                    widget.kind == WidgetKind::WebView && widgets::page_owns(key, modifiers);
+                let of_page = widget.kind == WidgetKind::WebView && page_owns(key, modifiers);
                 if of_page || widgets::owns_return(widget.kind, key, modifiers) {
                     return Offered::Pass { walk: true };
                 }
@@ -776,8 +774,9 @@ impl Content for WinUiContent {
                     }
                     Some(TextTabPress::Nothing) => return Offered::Used,
                     Some(TextTabPress::LeavesFirst { forward }) => {
-                        self.step(window, !forward);
-                        return Offered::Used;
+                        if self.step(window, !forward) {
+                            return Offered::Used;
+                        }
                     }
                     // In `walk`, if nothing takes it.
                     Some(TextTabPress::Leaves { .. }) | None => {}
@@ -822,7 +821,7 @@ impl Content for WinUiContent {
         if key == Key::Tab && (back || modifiers.is_empty()) {
             // What the app gave the focus to meanwhile keeps it.
             if self.focused(window.id) == Ok(Some(id)) {
-                self.report(window.step(back));
+                window.step(back);
             }
             return;
         }
@@ -859,8 +858,9 @@ impl Content for WinUiContent {
         }
         if tab {
             if let Some(TextTabPress::Leaves { forward }) = self.text_tab(id) {
-                self.step(id, !forward);
-                return true;
+                if self.step(id, !forward) {
+                    return true;
+                }
             }
         }
         let of_page = matches!(self.focus_in(id), Inside::Widget(id)
@@ -936,7 +936,14 @@ impl Content for WinUiContent {
             true => FocusState::Keyboard,
             false => FocusState::Programmatic,
         };
-        widget.focus(&self.shell, state).unwrap_or(Focused::Moved)
+        let focused = widget.focus(&self.shell, state).unwrap_or(Focused::Moved);
+        // XAML scrolls to it only after Tab. A press keeps what it is on under
+        // the pointer.
+        if focused == Focused::Moved && !pointer::holds(self, &widget) {
+            let (id, part, moved) = (widget.id, None, Vec::new());
+            self.report(self.show(Wish { id, part, moved }));
+        }
+        focused
     }
 
     fn enter(&self, window: WindowId, at: Enter, _from: HWND) -> bool {

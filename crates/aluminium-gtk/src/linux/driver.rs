@@ -48,18 +48,20 @@ pub struct GtkTestDriver {
     pub(super) bars_hidden: Option<super::driver_e::ScrollBarsHidden>,
     /// The fingers on the touch screen.
     pub(super) fingers_down: std::collections::HashSet<i32>,
+    /// The key codes that [`hold_key`](Self::hold_key) has down.
+    keys_down: Vec<u8>,
 }
 
 impl GtkTestDriver {
     /// Boot `app` with the Pango measurer, as a real run does.
     pub fn new(app: App) -> Result<Self, AluError> {
-        Self::build(UiCore::new(app), None)
+        Self::build(UiCore::new(app), None, true)
     }
 
     /// Boot a core that has what an ops client made before the start, as the
     /// bindings do.
     pub fn from_core(core: UiCore) -> Result<Self, AluError> {
-        Self::build(core, None)
+        Self::build(core, None, true)
     }
 
     /// Boot `app` with the core measuring text through `measurer` instead
@@ -70,14 +72,34 @@ impl GtkTestDriver {
         app: App,
         measurer: impl TextMeasurer + 'static,
     ) -> Result<Self, AluError> {
-        Self::build(UiCore::new(app), Some(Rc::new(measurer)))
+        Self::build(UiCore::new(app), Some(Rc::new(measurer)), false)
     }
 
-    fn build(core: UiCore, measurer: Option<Rc<dyn TextMeasurer>>) -> Result<Self, AluError> {
+    /// Like [`with_measurer`](Self::with_measurer), with the metrics that GTK
+    /// gives an app: the sizes of its controls, its colours and the idioms of
+    /// GNOME. Only the width of a text is `measurer`'s.
+    pub fn with_platform_metrics(
+        app: App,
+        measurer: impl TextMeasurer + 'static,
+    ) -> Result<Self, AluError> {
+        Self::build(UiCore::new(app), Some(Rc::new(measurer)), true)
+    }
+
+    fn build(
+        core: UiCore,
+        measurer: Option<Rc<dyn TextMeasurer>>,
+        platform_metrics: bool,
+    ) -> Result<Self, AluError> {
         gtk4::init().map_err(|e| AluError::Backend(format!("GTK could not start: {e}")))?;
         super::adw::init().map_err(AluError::Backend)?;
         test_im::install();
-        let shared = Shared::new(core, None, measurer, Rc::new(FrameCheck::default()));
+        let shared = Shared::new(
+            core,
+            None,
+            measurer,
+            platform_metrics,
+            Rc::new(FrameCheck::default()),
+        );
         shared.event_log.replace(Some(Vec::new()));
         // Clipboard writes and opened URLs never leave the process.
         shared.services.borrow_mut().stub = Some(super::services::Stub::default());
@@ -89,6 +111,7 @@ impl GtkTestDriver {
             hover_return: None,
             bars_hidden: None,
             fingers_down: Default::default(),
+            keys_down: Vec::new(),
         })
     }
 
@@ -232,8 +255,17 @@ impl GtkTestDriver {
         let input = xtest::Pointer::open(&display.name()).ok_or("no XTEST")?;
         let code = input.keycode(keysym::of(key)).ok_or("no such key")?;
         input.key(code, pressed);
+        self.keys_down.retain(|down| *down != code);
+        if pressed {
+            self.keys_down.push(code);
+        }
         deliver(&display);
         Ok(())
+    }
+
+    /// The focus ring shows in `window`, as after a key that moved the focus.
+    pub fn show_focus_ring(&self, window: WindowId) {
+        super::cues::used(&self.shared, window);
     }
 
     /// What the focus ring is drawn round: the widget with the focus, or
@@ -721,6 +753,11 @@ impl GtkTestDriver {
                 action => Err(format!("{action:?} is not supported on cell grid {id}")),
             };
         }
+        if let (NativeAction::Click, Some(window)) =
+            (&action, super::cues::window_of(&self.shared, &root))
+        {
+            super::cues::clicked(&self.shared, window);
+        }
         match (action, native) {
             (NativeAction::Click, NativeHandles::Button(button)) => button.emit_clicked(),
             (
@@ -958,7 +995,7 @@ impl BackendTestDriver for GtkTestDriver {
         // disabled, though it takes no input (see `try_perform`).
         snapshot.enabled = root.get_sensitive();
         snapshot.hidden = hidden_in_window(&root);
-        // With the core's default metrics (a substituted measurer) nothing
+        // With the core's default metrics (`with_measurer`) nothing
         // is laid out by GTK's edges, so they say nothing about the layout.
         if self.shared.metrics.are_measured() {
             snapshot.alignment_rect = super::edges::visible_rect(&entry.native, frame);
@@ -1706,6 +1743,17 @@ impl Drop for GtkTestDriver {
             window.destroy();
         }
         shared.system_appearance.restore();
+        // What is still held would be down for whatever comes next on this
+        // display.
+        let display = gtk4::gdk::Display::default();
+        if let Some(pointer) = display.and_then(|d| xtest::Pointer::open(&d.name())) {
+            for button in 1..=3 {
+                pointer.button(button, false);
+            }
+            for code in std::mem::take(&mut self.keys_down) {
+                pointer.key(code, false);
+            }
+        }
         // Let GTK finish the teardown it queued.
         let context = glib::MainContext::default();
         while context.pending() {

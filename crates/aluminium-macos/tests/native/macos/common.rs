@@ -58,7 +58,28 @@ pub fn macos_major() -> isize {
 pub fn driver(app: App) -> MacosTestDriver {
     let mut driver = MacosTestDriver::new(app).expect("driver");
     driver.pump(SETTLE);
+    if macos_major() < 26 {
+        wait_for_status_items(&mut driver);
+    }
     driver
+}
+
+/// Wait until the system has put the app's status items in the menu bar, at
+/// most a second: some never are. macOS 15 does so about 0.1 s after they
+/// came. One that goes before that leaves its window behind for good, out of
+/// sight but `isVisible`, also if it is ordered out, and a later test would
+/// find it. (Apps are spared that: the core removes no item before the end.)
+fn wait_for_status_items(driver: &mut MacosTestDriver) {
+    let mtm = MainThreadMarker::new().expect("main thread");
+    driver.pump_until(Duration::from_secs(1), |driver| {
+        driver.status_item_ids().into_iter().all(|id| {
+            let item = driver.status_item(id);
+            let button = item.and_then(|item| item.button(mtm));
+            let window = button.and_then(|button| button.window());
+            // Until then it is below the display's edge.
+            window.is_none_or(|window| window.frame().origin.y >= 0.0)
+        })
+    });
 }
 
 /// This app's visible windows. Status items are windows too ("Item-0", an

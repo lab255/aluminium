@@ -472,8 +472,11 @@ modal`, `content/modals.rs`):
 ## 5. `TextInput` and `Scroll`
 
 Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start`,
-`scroll-field` and `behind`, and by `kinds_probe text`.
+`scroll-focus`, `scroll-field` and `behind`, and by `kinds_probe text`.
 
+- **What gets the focus is scrolled into view**, the least way, from Tab (XAML does it)
+  and from the app (the content does it). What is in view already stays where it is,
+  and so does what the user holds a press on.
 - **Each edit is told in its place.** `TextChanging` comes in the call that
   changes the text, also for a write by UI Automation, so that an edit stands in
   the queue before what the user does next, in this field or another one.
@@ -594,7 +597,8 @@ the place changes.
 
 The same kind as `TextInput` (`kinds/text_input.rs`), with what section 5 says of
 edits, writes and compositions. Tested by `content_probe area-text`, `area-keys`,
-`area-tab`, `area-writes`, `area-dialog`, `area-kept`, `area-scroll` and
+`area-tab`, `area-tab-dialog`, `area-tab-sheet`, `area-tab-popover`,
+`area-tab-above`, `area-writes`, `area-dialog`, `area-kept`, `area-scroll` and
 `area-looks`, on GitHub's runners with Windows App SDK 2.7.2; an input method there is one of
 the tests' own.
 

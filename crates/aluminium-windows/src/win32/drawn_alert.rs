@@ -76,7 +76,7 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, IsWindowEnabled, SetFocus, VIRTUAL_KEY, VK_RETURN,
+    EnableWindow, IsWindowEnabled, SetFocus, VIRTUAL_KEY, VK_ESCAPE, VK_RETURN, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateDialogIndirectParamW, CreateWindowExW, DestroyWindow, GetClientRect, GetDlgCtrlID,
@@ -85,13 +85,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BM_SETCHECK, BN_CLICKED, BN_SETFOCUS, BS_AUTOCHECKBOX, BS_NOTIFY, BS_PUSHBUTTON, DC_HASDEFID,
     DLGTEMPLATE, DM_GETDEFID, GWLP_USERDATA, HMENU, IDCANCEL, MSG, SWP_NOACTIVATE, SWP_NOZORDER,
     SW_SHOW, SW_SHOWNOACTIVATE, UISF_HIDEFOCUS, WA_INACTIVE, WINDOW_EX_STYLE,
-    WINDOW_LONG_PTR_INDEX, WINDOW_STYLE, WM_ACTIVATE, WM_CHAR, WM_COMMAND, WM_CTLCOLORBTN,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GESTURE, WM_GESTURENOTIFY,
-    WM_GETOBJECT, WM_INITDIALOG, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NOTIFY, WM_PAINT,
-    WM_PRINTCLIENT, WM_QUERYUISTATE, WM_SETFONT, WM_TIMER, WS_CHILD, WS_CLIPCHILDREN, WS_GROUP,
-    WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+    WINDOW_LONG_PTR_INDEX, WINDOW_STYLE, WM_ACTIVATE, WM_CHANGEUISTATE, WM_CHAR, WM_COMMAND,
+    WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GESTURE,
+    WM_GESTURENOTIFY, WM_GETOBJECT, WM_INITDIALOG, WM_KEYDOWN, WM_KEYUP, WM_MOUSEWHEEL,
+    WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_PRINTCLIENT, WM_QUERYUISTATE, WM_SETFONT, WM_TIMER,
+    WS_CHILD, WS_CLIPCHILDREN, WS_GROUP, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
+/// In a key message's `lParam`: the key was down before it.
+const REPEATED: isize = 1 << 30;
 /// The control ids of the parts that are not buttons (a button's id is
 /// the task dialog's, `FIRST_BUTTON` + its index as sent).
 const TITLE_ID: i32 = 10;
@@ -530,6 +532,7 @@ pub(super) fn open(
             SendMessageW(check, BM_SETCHECK, Some(WPARAM(1)), Some(LPARAM(0)));
         }
     }
+    super::cues::hand_on(owner, popup);
     place(shared, popup, true);
     if blocking {
         if alert.behavior == AlertBehavior::BlockApp {
@@ -1554,7 +1557,17 @@ pub(super) fn popup_of(shared: &Shared, msg: &MSG) -> Option<HWND> {
 /// button with the keyboard: nothing is chosen at first. Otherwise the dialog
 /// manager takes the key (Tab, the arrows, Space, Return, Escape). Whether it
 /// was dealt with, so the loop does not dispatch it.
+///
+/// The repeats of a held key answer nothing: its press was for what was there
+/// before, a button that opened the alert or another alert.
 pub(super) fn route_key(shared: &Rc<Shared>, popup: HWND, msg: &MSG) -> bool {
+    if msg.message != WM_KEYUP && msg.lParam.0 & REPEATED != 0 {
+        // A `WM_CHAR` of them has the same number.
+        let key = VIRTUAL_KEY(msg.wParam.0 as u16);
+        if matches!(key, VK_RETURN | VK_ESCAPE | VK_SPACE) {
+            return true;
+        }
+    }
     if msg.message == WM_KEYDOWN && scroll_key(shared, popup, msg.wParam.0 as u16) {
         return true;
     }
@@ -1819,6 +1832,10 @@ fn close(shared: &Rc<Shared>, popup: HWND, answer: Option<(Option<usize>, bool)>
             let _ = EnableWindow(drawn.owner, drawn.owner_was_enabled);
         }
         if IsWindow(Some(popup)).as_bool() {
+            if IsWindow(Some(drawn.owner)).as_bool() {
+                super::cues::hand_on(popup, drawn.owner);
+            }
+            super::cues::closed();
             let _ = DestroyWindow(popup);
         }
     }
@@ -1880,6 +1897,10 @@ fn message(
     lparam: LPARAM,
 ) -> Option<isize> {
     match msg {
+        WM_CHANGEUISTATE => {
+            let refused = super::cues::refuse(hwnd, wparam, lparam)?;
+            result(hwnd, refused.0)
+        }
         WM_GETOBJECT => {
             let title = with_drawn(shared, hwnd, |d| d.title.clone())?;
             let value = super::drawn_alert_uia::get_object(hwnd, &title, wparam, lparam)?;

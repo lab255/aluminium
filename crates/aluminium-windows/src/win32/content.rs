@@ -40,9 +40,9 @@ use windows::Win32::Graphics::Gdi::{DeleteObject, COLOR_BTNFACE, HBRUSH, HGDIOBJ
 use windows::Win32::Graphics::Imaging::IWICImagingFactory;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetWindowRect, IsWindowVisible, GA_ROOT, HTCLIENT, MSG, WM_ERASEBKGND, WM_GESTURE,
-    WM_GESTURENOTIFY, WM_KEYDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCMOUSEMOVE,
-    WM_SETCURSOR, WM_SYSKEYDOWN,
+    GetAncestor, GetWindowRect, IsWindowVisible, GA_ROOT, HTCLIENT, MSG, WM_CHANGEUISTATE,
+    WM_ERASEBKGND, WM_GESTURE, WM_GESTURENOTIFY, WM_KEYDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCMOUSEMOVE, WM_SETCURSOR, WM_SYSKEYDOWN,
 };
 
 /// The widgets of a session.
@@ -712,6 +712,7 @@ impl Content for Win32Content {
             WM_SETCURSOR if loword_l(lparam) as u32 == HTCLIENT => {
                 super::pointer::set_cursor(shared, HWND(wparam.0 as *mut c_void))
             }
+            WM_CHANGEUISTATE => super::cues::refuse(window, wparam, lparam),
             WM_ERASEBKGND => widget_procs::erase_with_background(shared, window, wparam),
             WM_MOUSEWHEEL => widget_procs::on_top_level_wheel(shared, wparam, lparam),
             // Sideways: only a table scrolls that way.

@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -568,6 +568,33 @@ run({ title: 'Lib', commands: { groups: [{ group: { title: 'Things' }, items: [{
       const found = /process\.(env|argv|execArgv)|Bun\.(env|argv)|import\.meta\.env|env::(var|args)|std::env|getenv|option_env/.exec(text);
       assert.equal(found, null, `${file}: ${found?.[0]}`);
       assert.equal(/TcpListener|UnixListener|createServer|Bun\.(listen|serve)/.test(text), false, `${file} listens`);
+    }
+  });
+  await test('a first frame that is there counts, also if the main thread was too busy to see it', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'alu dev busy '));
+    const loads = join(root, 'loads');
+    writeFileSync(join(root, 'app.ts'), `import { writeFileSync } from 'node:fs';
+import { run, ui } from 'aluminium';
+writeFileSync(${JSON.stringify(loads)}, '');
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
+run({ title: 'Busy' }, () => ui.Text({ text: 'x' }));
+`);
+    const dev = host.devMode({ loadTimeoutMs: 1000 });
+    // Once the time of the load counts, keep this thread until that is over.
+    // Not in a timer: after one, messages are read before the next.
+    const look = setInterval(() => {
+      if (!existsSync(loads)) return;
+      clearInterval(look);
+      setTimeout(() => setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500)), 50);
+    }, 1);
+    try {
+      const session = await host.open(join(root, 'app.ts'), { dev });
+      assert.equal(session.command({ cmd: 'dump' }).windows.length, 1);
+      await session.close();
+    } finally {
+      clearInterval(look);
+      dev.close();
+      rmSync(root, { recursive: true, force: true });
     }
   });
   // Each waits most of its time for another process.

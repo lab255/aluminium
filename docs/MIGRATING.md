@@ -17,6 +17,14 @@ sideways, the mouse and the keys select as before.
 
 The open choices of a `Select` scroll by a finger too. A tap chooses as before.
 
+## Only `Down` and `Up` have a click count
+
+`click_count` of a pointer event is 0 for `Move` and `Cancel` now, on every backend. On
+macOS the moves of a drag had the count of its press, and a cancelled press had it too.
+An app that selects by words after a double click takes the count from `Down` and keeps
+it for the drag. `CellGrid` and the library's own controls do that already. `Cancel` has
+no modifiers either, whatever keys are held: the WinUI preview gave them.
+
 ## Tab goes through one row of a table on Windows
 
 With the drawn Windows backend Tab went from a table through the controls in the cells

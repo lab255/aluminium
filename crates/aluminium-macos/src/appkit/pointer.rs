@@ -186,8 +186,7 @@ impl Shared {
             self.dispatch_pointer(
                 PointerEvent::new(capture.id, PointerPhase::Move, at.0, at.1)
                     .button(Some(button))
-                    .modifiers(modifiers_of(event.modifierFlags()))
-                    .click_count(capture.click_count),
+                    .modifiers(modifiers_of(event.modifierFlags())),
             );
         }
     }
@@ -306,9 +305,7 @@ impl Shared {
         self.end_press(capture.button);
         let (x, y) = capture.last;
         self.dispatch_pointer(
-            PointerEvent::new(capture.id, PointerPhase::Cancel, x, y)
-                .button(Some(capture.button))
-                .click_count(capture.click_count),
+            PointerEvent::new(capture.id, PointerPhase::Cancel, x, y).button(Some(capture.button)),
         );
     }
 

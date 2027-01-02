@@ -19,8 +19,8 @@
 use super::canvas::Canvas;
 use super::{dispatch, Shared};
 use aluminium_core::protocol::{
-    split_pane_offsets_in, split_shown_sizes, Event, Rect, SplitChange, SplitPane, WidgetId,
-    SPLIT_DIVIDER_THICKNESS,
+    split_dragged, split_pane_offsets_in, split_shown_sizes, Event, Rect, SplitChange, SplitPane,
+    WidgetId, SPLIT_DIVIDER_THICKNESS,
 };
 use gtk4::prelude::*;
 use std::cell::RefCell;
@@ -235,7 +235,7 @@ fn attach_drag(canvas: &Canvas, shared: &Rc<Shared>, id: WidgetId, state: &Rc<Re
                 let Some((divider, start)) = state.drag else {
                     return;
                 };
-                dragged(&state.panes, state.size.0, divider, start + dx as f32)
+                split_dragged(&state.panes, state.size.0, divider, start + dx as f32)
             };
             if let (Some(panes), Some(shared)) = (change, weak.upgrade()) {
                 report(&shared, id, &panes);
@@ -264,76 +264,4 @@ fn report(shared: &Rc<Shared>, id: WidgetId, panes: &[SplitPane]) {
         panes.iter().map(|p| p.collapsed).collect(),
     );
     dispatch(shared, Event::SplitChanged(change));
-}
-
-/// The panes after divider `divider` is dragged to `position` points from
-/// the split view's leading edge, `total` long; `None` when nothing
-/// changes. The headless reference's clamping and collapse.
-pub(crate) fn dragged(
-    panes: &[SplitPane],
-    total: f32,
-    divider: usize,
-    position: f32,
-) -> Option<Vec<SplitPane>> {
-    if divider + 1 >= panes.len() {
-        return None;
-    }
-    let mut panes_after = panes.to_vec();
-    let offsets = split_pane_offsets_in(panes, total);
-    let shown = split_shown_sizes(panes, total);
-    let start = offsets[divider];
-    let wanted = (position - start).max(0.0);
-    let last = panes.len() - 1;
-    let pane = &mut panes_after[divider];
-    if pane.collapsible && wanted < pane.min / 2.0 {
-        pane.collapsed = true;
-    } else {
-        pane.collapsed = false;
-        let after: f32 = panes[divider + 1..]
-            .iter()
-            .enumerate()
-            .map(|(k, p)| {
-                if p.collapsed {
-                    0.0
-                } else if divider + 1 + k == last {
-                    p.min + SPLIT_DIVIDER_THICKNESS
-                } else {
-                    shown[divider + 1 + k] + SPLIT_DIVIDER_THICKNESS
-                }
-            })
-            .sum();
-        let room = (total - start - after).max(pane.min);
-        pane.size = wanted.clamp(pane.min, pane.max.min(room)).round();
-    }
-    (panes_after != panes).then_some(panes_after)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn drags_clamp_to_limits_and_the_room_left() {
-        let panes = vec![
-            SplitPane::new(200.0).limits(100.0, 300.0).collapsible(true),
-            SplitPane::new(0.0).limits(150.0, f32::INFINITY),
-        ];
-        // Within limits.
-        let moved = dragged(&panes, 600.0, 0, 250.0).unwrap();
-        assert_eq!(moved[0].size, 250.0);
-        // Past the maximum.
-        assert_eq!(dragged(&panes, 600.0, 0, 500.0).unwrap()[0].size, 300.0);
-        // The last pane keeps its minimum: 400 - 150 - 1.
-        assert_eq!(dragged(&panes, 400.0, 0, 390.0).unwrap()[0].size, 249.0);
-        // Below half the minimum: collapsed, size kept.
-        let collapsed = dragged(&panes, 600.0, 0, 40.0).unwrap();
-        assert!(collapsed[0].collapsed);
-        assert_eq!(collapsed[0].size, 200.0);
-        // Between half the minimum and the minimum: the minimum.
-        assert_eq!(dragged(&panes, 600.0, 0, 70.0).unwrap()[0].size, 100.0);
-        // Unchanged: nothing.
-        assert_eq!(dragged(&panes, 600.0, 0, 200.0), None);
-        // No such divider.
-        assert_eq!(dragged(&panes, 600.0, 1, 10.0), None);
-    }
 }

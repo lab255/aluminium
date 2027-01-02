@@ -173,14 +173,17 @@ pub(super) fn request(shared: &Rc<Shared>, id: WidgetId) {
     }
 }
 
-/// Whether the pointer is held on `target` or on something it is in.
+/// Whether the pointer is held on `target`, on something it is in, or on
+/// something in it: a row of a radio group that the press gives the focus.
 fn pressed(shared: &Shared, target: &gtk4::Widget) -> bool {
     let state = shared.state.borrow();
     let mut widgets = state.widgets.values();
     widgets.any(|entry| {
         let held = entry.pointer.as_ref().is_some_and(|p| p.captured());
         let root = held.then(|| entry.native.root());
-        root.is_some_and(|root| *target == root || target.is_ancestor(&root))
+        root.is_some_and(|root| {
+            *target == root || target.is_ancestor(&root) || root.is_ancestor(target)
+        })
     })
 }
 

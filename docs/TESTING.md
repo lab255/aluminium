@@ -13,7 +13,7 @@ how to extend it. The plan behind it is section 3.5 of
 | 1. Native conformance | The same scenarios against each real backend through its `BackendTestDriver`, compared with headless after every step | `aluminium-testkit` (`conformance`, `native`, `tests/conformance.rs`) | runs on all three OSes; per-platform expected failures in `tests/conformance/expected-fail/` |
 | 2. Accessibility snapshots | Platform accessibility tree compared with the headless tree | `aluminium-testkit` (`a11y`) | format, comparison and scenarios exist; each backend's driver dump arrives with its Phase B |
 | 2+. Polish assertions | Spacing on the scale, margins, form columns, leading edges, clipped text, hit targets, pixel grid, button order, contrast, under each platform preset | `aluminium-testkit` (`polish`, `tests/polish.rs`, `tests/polish_native.rs`) | blocking: headless under every preset, and on layouts read back natively on all three OSes |
-| 3. Visual snapshots | Layout, then pixels, against baselines per runner image | `aluminium-testkit` (`visual`, `tests/visual.rs`), `tests/visual/baselines/` | headless layouts gate on all three OSes; native goldens gate on macOS and Linux, Windows reports only (WS-7 Phase E) |
+| 3. Visual snapshots | Layout, then pixels, against baselines per runner image | `aluminium-testkit` (`visual`, `tests/visual.rs`), `tests/visual/baselines/` | headless layouts gate on all three OSes; native goldens gate on macOS, Linux and Windows |
 | — Benchmarks | Reconcile and layout of a 1,000-row list | `aluminium-testkit/benches/list.rs` | blocking above +50% against the base branch |
 
 Native smoke runs (every example started on the real backend and closed by
@@ -397,6 +397,20 @@ it as a user does, through the widget that has the control's role:
 | `expect_field` of the text, the checked state, the value, the selection, whether it is enabled | what the platform's accessibility API says of that element; an element with another role fails the step |
 
 The same scenarios, steps and expectations run both ways.
+
+**GTK.** `native` on Linux runs on the metrics that GTK gives an app, so the core
+knows that it is on GNOME and a scenario that differs by platform expects what
+is right there. Text has the headless measurer's width, as on Win32.
+`ALUMINIUM_GTK_ADWAITA=0` runs the same without libadwaita.
+
+Every scenario is a process of its own on one X server. What one leaves behind,
+such as a button that is down, is there for the next as long as some client stays
+on the display: with the session bus inside `xvfb-run`, its services do. With the
+bus outside, as CI has it, the server starts anew when the last client goes, and
+hides it. So a scenario that fails only after others, and only in one of the two
+orders, has found something that is left behind. A scenario that ends with a
+button still down fails on every platform for that reason; one that means to
+(to capture what is pressed) says so with `Scenario::ends_pressed`.
 
 **WinUI.** The optional WinUI content runs the same scenarios, on Windows
 beside Win32, as a platform of its own, `winui`:
@@ -993,11 +1007,10 @@ the window server).
 
 The native goldens (`tests/visual/baselines/macos-26/`, `ubuntu-26.04/`,
 `windows-2025/`: `<scene>.png` and `<scene>.layout.txt`) gate the
-`native` job on macOS and Linux: a scene whose layout or pixels differ, a
-scene with no golden, and a golden of no scene fail it. Windows is compared
-and reported but does not fail until its captures have been stable for a
-wave. A field's place in a layout is its box, also where the platform's editor in it
-is smaller, as on Windows. A change that is meant:
+`native` job on macOS, Linux and Windows: a scene whose layout or pixels differ,
+a scene with no golden, and a golden of no scene fail it. A field's place in a
+layout is its box, also where the platform's editor in it is smaller, as on
+Windows. A change that is meant:
 
 1. Push. The native jobs fail on the differences and upload their reports
    as `visual-<image>` (baseline, capture and difference mask per scene,
@@ -1273,7 +1286,7 @@ numbers without a commit. `ALUMINIUM_RUNNER_IMAGE` is the matrix image.
 | `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, the binaries that `native` runs, headless smoke of every Rust and TypeScript example (on Node and Bun too), `@able.online/aluminium-react`'s own tests and examples on both, the Node addon with the native test driver for `native`; on Linux also clippy for aluminium-core with `--features wire`, the self-tests of the smoke runner, of the rustdoc exception script and of the rebaseline rule, and `test-parts.sh`, which fails when a part of `test` builds one of our crates with other features than the whole workspace does; the test of the stack a debug build needs (`tests/stack_depth.rs`); on macOS also check, clippy and rustdoc for the iOS backend |
 | `test (os, part)` | macOS, Ubuntu, Windows | yes | beside `check`, `cargo test --workspace` with our slow crates optimised (see "Optimised tests" below; on macOS in two halves beside each other, see "The AppKit tests beside the others"; test kit included, so a new test there, such as WS-11's `no_literals` source lint, runs on every OS with no CI change; the conformance scenarios on the headless loopback driver; the polish readback through the `HeadlessDriver`); the headless visual report (layouts against `headless-<os>`) uploaded as `visual-headless-<image>` on every run. macOS and Windows have one part, `all`. Linux has three: `gtk` (aluminium-gtk, with libadwaita and without), `core` (aluminium-core, also with `--features wire`, that is the binary encoding and its tag table; and the build without dev mode) and `rest` (every other crate, a new one too). `ci-plan.sh` lists the parts |
 | `native (os)` | macOS, Windows (the runner's desktop session), Ubuntu (Xvfb, D-Bus session with AT-SPI) | yes | on the binaries `check` built: every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long (less 32 ms of timer slack, since a Windows timer can fire a tick early); then two apps in JavaScript, of the signals API and of React, typed in and pressed under Node; then every conformance scenario and example scenario on the native backend against `tests/conformance/expected-fail/<platform>.txt` (`ALUMINIUM_CONFORMANCE=native`; on Windows once more with the common controls, `native-controls`); then the polish checks on layouts read back from the native backend (`ALUMINIUM_POLISH=native`, blocking); then the visual snapshots on the native backend (blocking on macOS, Linux and Windows; Linux with GNOME's interface font) and the tolerance calibration (`--tune`, blocking), both uploaded as `visual-<image>` with the §9.3 `review.md`. Runs when `plan` says so. When scheduled on a pull request with `ios-simulator`, macOS also runs iPad conformance. |
-| `oldest macOS` | macOS 15 | yes | on the binaries `check` built: `alu run` headless, then every Rust example and every conformance scenario on the AppKit backend as in `native`, and the backend's own tests of web downloads. Runs with macOS's `native`; see "Oldest macOS" below |
+| `oldest macOS` | macOS 15 | yes | on the binaries `check` built: `alu run` headless, then every Rust example and every conformance scenario on the AppKit backend as in `native`, and the backend's own native tests, all but one. Runs with macOS's `native`, so not for a draft without `full-ci`; see "Oldest macOS" below |
 | `bench` | Ubuntu | yes | the criterion benchmarks, head against the base branch's on the same runner (`.github/scripts/bench-check.sh`: fails when a benchmark is more than 50% slower with 95% confidence on each of three attempts, the base measured again before each repeat; up to five that fail then are measured with the code in four places, `bench-place.py`, and pass with a warning in the job's summary if only the place was slow; passes with a notice when the base has none) |
 | `bench self-test` | Ubuntu | yes | the same check against head itself: a seeded 2× slowdown (`ALUMINIUM_BENCH_SLOWDOWN=2`) must fail, and one that only the place of the code brings must pass. Runs when the benchmarks or their scripts change, and on main |
 | `msrv` | Ubuntu | yes | `cargo check` at the `rust-version` in `Cargo.toml`, for the workspace and for the Win32 and AppKit backends on their targets |
@@ -1372,7 +1385,7 @@ macOS 14 is the floor: the oldest macOS that Aluminium is for
 | macOS | What we know |
 |---|---|
 | 26 | the full suites run on it |
-| 15 | the oldest that is tested: in the job `oldest macOS` programs start, headless and with every Rust example's window, and the conformance scenarios pass; of the backend's own suite only the tests of web downloads run there in CI |
+| 15 | the oldest that is tested: in the job `oldest macOS` programs start, headless and with every Rust example's window, and the conformance scenarios and the backend's own native tests pass, but for one that is set aside: `behind_again::a_drag_is_over_when_the_dialog_goes_too`, where now and then the slider ends a drag that the test made as it begins |
 | 14 | the floor: expected to work, never run, as GitHub has no runner for it any more |
 | before 14 | not supported, even where a program starts |
 

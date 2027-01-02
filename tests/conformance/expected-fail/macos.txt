@@ -12,3 +12,4 @@
 # failure (crash, panic, hang) fails CI. See tests/conformance/README.md.
 # Remove an entry in the PR that makes the scenario pass.
 
+split-view-keys: step 2 missing-hook split_divider_keys — the divider is the platform's own split view's, which Tab does not reach and which has no keys; VoiceOver can move it, unheard by the core (owner WS-4)

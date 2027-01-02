@@ -13,6 +13,8 @@
 //!   default button, in that order.
 //! * Plain Return that nothing takes is dropped: the dialog manager would
 //!   otherwise click the focused push button, which the contract forbids.
+//! * A web page's keys go to the browser's process. WebView2 asks for those
+//!   that may be a command before the page gets them: [`page_key`].
 
 use std::rc::Rc;
 
@@ -24,7 +26,7 @@ use super::modals::Began;
 use super::util::key;
 use super::window::{message_key, modifiers_now};
 use super::Shared;
-use crate::logic::{focused_key, FocusedKey};
+use crate::logic::{focused_key, page_owns, FocusedKey};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_PROCESSKEY};
@@ -114,7 +116,7 @@ pub(super) fn deliver(shared: &Rc<Shared>, msg: &MSG) {
             pass_on(msg);
         }
     };
-    let steps = |(key, modifiers)| steps(shared, &*content, window, root, key, modifiers);
+    let steps = |(key, modifiers)| steps(shared, &*content, window, key, modifiers);
     match (offered, press) {
         (Offered::Used, _) => {}
         (Offered::Pass { walk }, _) => go(walk),
@@ -149,7 +151,7 @@ fn pass_on(msg: &MSG) {
 
 /// The key `msg` presses, with the modifiers held, unless the input method has
 /// it or the protocol has no name for it.
-fn pressed(msg: &MSG) -> Option<(Key, Modifiers)> {
+pub(super) fn pressed(msg: &MSG) -> Option<(Key, Modifiers)> {
     if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
         return None;
     }
@@ -159,34 +161,101 @@ fn pressed(msg: &MSG) -> Option<(Key, Modifiers)> {
     Some((message_key(msg)?, modifiers_now()))
 }
 
-/// Steps 3 to 4 for window `root`: click the button whose key equivalent
-/// is `key`, else let a menu item's shortcut take it (`menus.rs`), else
-/// click the button the key's role activates. Whether anything did.
+/// What a key does in its window, by steps 3 to 4.
+enum Act {
+    Click(WidgetId),
+    Command(super::menus::Command),
+}
+
+/// Steps 3 to 4 for `window`: the button whose key equivalent is `key`, else
+/// the menu item whose shortcut it is (`menus.rs`), else the button the key's
+/// role activates.
+fn find(
+    shared: &Shared,
+    content: &dyn Content,
+    window: WindowId,
+    key: Key,
+    modifiers: Modifiers,
+) -> Option<Act> {
+    let there = shared.try_state();
+    if !there.is_ok_and(|st| st.windows.contains_key(&window.0)) {
+        return None;
+    }
+    // `Err`: it cannot be told what is behind a dialog. Nothing, then.
+    let target = |step| content.key_target(window, key, modifiers, step);
+    if let Some(id) = target(KeyStep::Equivalent).ok()? {
+        return Some(Act::Click(id));
+    }
+    if let Some(command) = super::menus::find_shortcut(shared, window, key, modifiers) {
+        return Some(Act::Command(command));
+    }
+    target(KeyStep::Role).ok()?.map(Act::Click)
+}
+
+/// Do what [`find`] finds. Whether there was anything.
 fn steps(
     shared: &Rc<Shared>,
     content: &dyn Content,
     window: WindowId,
-    root: HWND,
     key: Key,
     modifiers: Modifiers,
 ) -> bool {
-    let there = shared.try_state();
-    if !there.is_ok_and(|st| st.windows.contains_key(&window.0)) {
+    let act = find(shared, content, window, key, modifiers);
+    let found = act.is_some();
+    match act {
+        Some(Act::Click(id)) => dispatch_event(shared, Event::Clicked { id }),
+        Some(Act::Command(command)) => command.perform(shared),
+        None => {}
+    }
+    found
+}
+
+/// `key` comes to the page of a web view that has the focus. Whether the app
+/// has it: an enabled command, F6 to the toolbar, or the menu bar's F10 or Alt
+/// and a title's letter, but nothing that one types or edits with. It is done
+/// in its turn, as the browser waits for the answer and no other program may
+/// be called until then.
+pub(super) fn page_key(
+    shared: &Rc<Shared>,
+    (window, page): (WindowId, WidgetId),
+    key: Key,
+    modifiers: Modifiers,
+) -> bool {
+    let Some(root) = root_of(shared, window) else {
         return false;
-    }
-    let hit = match content.key_target(window, key, modifiers, KeyStep::Equivalent) {
-        // It cannot be told what is behind a dialog: nothing.
-        Err(InUse) => return false,
-        Ok(Some(id)) => Some(id),
-        Ok(None) if super::menus::perform_shortcut(shared, root, key, modifiers) => return true,
-        Ok(None) => content
-            .key_target(window, key, modifiers, KeyStep::Role)
-            .unwrap_or(None),
     };
-    if let Some(id) = hit {
-        dispatch_event(shared, Event::Clicked { id });
+    let apps = !page_owns(key, modifiers)
+        && (super::command_bar::goes_to_bar(shared, window, key, modifiers)
+            || find(shared, &*shared.content(), window, key, modifiers).is_some()
+            || super::menus::bar_key(shared, (window, root), key, modifiers).is_some());
+    if apps {
+        let pressed = (key, modifiers);
+        let waiting = Waiting::now(shared, (window, page), None, pressed, Rest::OfPage);
+        super::dispatch::queue_key(shared, waiting);
     }
-    hit.is_some()
+    apps
+}
+
+/// The turn of a key of [`page_key`]: the same once more, as it is now.
+fn do_page_key(
+    shared: &Rc<Shared>,
+    content: &dyn Content,
+    (window, root): (WindowId, HWND),
+    key: Key,
+    modifiers: Modifiers,
+) {
+    if super::command_bar::goes_to_bar(shared, window, key, modifiers) {
+        super::command_bar::route_key(shared, root, key, modifiers, || Offered::Used);
+    } else if !steps(shared, content, window, key, modifiers) {
+        if let Some(key) = super::menus::bar_key(shared, (window, root), key, modifiers) {
+            super::menus::post_bar_key(root, key);
+        }
+    }
+}
+
+fn root_of(shared: &Shared, window: WindowId) -> Option<HWND> {
+    let st = shared.try_state().ok()?;
+    st.windows.get(&window.0).map(|w| w.hwnd)
 }
 
 /// A key in the queue ([`Shell::emit_key`](super::line::Shell::emit_key)).
@@ -267,9 +336,16 @@ pub(super) fn take_up(shared: &Rc<Shared>, content: &dyn Content, waiting: Waiti
     };
     // What the key does comes before what was queued after it.
     let after = shared.pending.take();
+    if rest == Rest::OfPage {
+        if content.can_focus(widget) == Ok(true) {
+            do_page_key(shared, content, (window, root), key, modifiers);
+        }
+        shared.pending.borrow_mut().extend(after);
+        return;
+    }
     let untaken = rest == Rest::StepsThenUntaken;
     let taken = untaken && content.declined(widget, key, modifiers);
-    if !taken && !steps(shared, content, window, root, key, modifiers) && untaken {
+    if !taken && !steps(shared, content, window, key, modifiers) && untaken {
         content.untaken(widget, key, modifiers);
     }
     shared.pending.borrow_mut().extend(after);

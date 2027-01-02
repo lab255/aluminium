@@ -2,6 +2,7 @@
 //! events delivered with `NSApplication::sendEvent`.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
@@ -37,6 +38,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "pointer::losing_key_status_cancels_the_capture",
         losing_key_status_cancels_the_capture,
+    ),
+    (
+        "pointer::a_cancelled_press_names_its_button_and_nothing_else",
+        a_cancelled_press_names_its_button_and_nothing_else,
     ),
     (
         "pointer::hiding_the_capturing_widget_cancels_and_drops_its_click",
@@ -373,6 +378,41 @@ fn losing_key_status_cancels_the_capture() {
             "pad cancel primary 60,55"
         ]
     );
+}
+
+/// `Cancel` has no modifiers and no click count, as on every backend; nor has
+/// a `Move` a count.
+fn a_cancelled_press_names_its_button_and_nothing_else() {
+    thread_local! {
+        static HEARD: RefCell<Vec<PointerEvent>> = const { RefCell::new(Vec::new()) };
+    }
+    let hidden = Rc::new(RefCell::new(None));
+    let hide = hidden.clone();
+    let mut driver = driver(App::new().window(Window::new("Pad", move || {
+        let off = signal(false);
+        *hide.borrow_mut() = Some(off);
+        Surface::new()
+            .width(200.0)
+            .height(100.0)
+            .hidden(off)
+            .on_pointer_events(PointerMask::ALL, |e| HEARD.with(|h| h.borrow_mut().push(e)))
+            .into()
+    })));
+    let w = WindowId(1);
+    make_key(&mut driver, w);
+    let button = PointerButton::Primary;
+    driver.pointer_down(w, 50.0, 50.0, button).unwrap();
+    driver.pointer_move(w, 60.0, 55.0).unwrap();
+    hidden.borrow().expect("built").set(true);
+    let batch = driver.core().flush();
+    driver.apply(batch);
+    let heard = HEARD.take();
+    let ends: Vec<_> = heard.iter().map(|e| (e.phase, e.click_count)).collect();
+    use PointerPhase::{Cancel, Down, Move};
+    assert_eq!(ends, [(Down, 1), (Move, 0), (Cancel, 0)]);
+    let cancel = heard[2];
+    assert_eq!(cancel.button, Some(button));
+    assert_eq!(cancel.modifiers, Modifiers::NONE);
 }
 
 /// Hiding the pad while it holds the capture cancels it; hiding Tap while

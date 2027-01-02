@@ -92,10 +92,12 @@ impl States {
             (_, true) => Toggle::On,
             (_, false) => Toggle::Off,
         };
-        let is_range = matches!(
-            role,
-            Role::Slider | Role::ProgressIndicator | Role::SpinButton
-        );
+        let is_range = match role {
+            Role::Slider | Role::ProgressIndicator | Role::SpinButton => true,
+            // A split view's divider.
+            Role::Separator => self.adjustable.is_some(),
+            _ => false,
+        };
         let text = match role {
             // Its words only: a client that finds a number too reads these.
             _ if is_range => (self.adjustable.as_ref()).and_then(|range| range.words()),
@@ -229,6 +231,7 @@ mod tests {
         assert_eq!((range.value, range.small, range.is_asked), (3.0, 1.0, true));
         assert_eq!(said.text.as_deref(), Some("March"));
         assert!(range.has(12.0) && !range.has(13.0) && !range.has(f64::NAN));
+        assert_eq!(states([]).said(Role::Separator).range, None);
     }
 
     #[test]

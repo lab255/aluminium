@@ -24,70 +24,72 @@ window 1 "Advanced" 820x600
           Label #22 "Advanced" [36,9 260x19]
           Surface #23 [3,10 3x16]
   Divider #24 [320,0 1x600]
-  Scroll #94 [321,0 499x600]
-    Label #95 "Advanced" [24,24 451x37]
-    Label #96 "Server" [24,69 46x19]
-    Surface #97 [24,69 0x0] hidden
-    Surface #98 [24,94 451x82]
-    Label #99 "Server URL *" [24,69 0x0] hidden
-    Label #100 "Server URL *" [40,96 0x0] hidden
-    Label #101 "Server URL *" [40,116 79x19]
-    Surface #102 [254,110 205x32]
-      TextInput #103 "not a url" [8,0 189x32]
-    Shape #104 [40,144 16x16]
-    Label #105 "Enter a URL that starts with https://" [60,144 399x16]
-    Shape #106 [24,69 0x0] hidden
-    Label #107 "Enter a URL that starts with https://" [24,69 0x0] hidden
-    Divider #108 [24,162 0x0] hidden
-    Surface #109 [24,180 451x82]
-    Label #110 "Port *" [24,69 0x0] hidden
-    Label #111 "Port *" [40,168 0x0] hidden
-    Label #112 "Port *" [40,202 37x19]
-    Surface #113 [254,196 205x32]
-      TextInput #114 "99999" [8,0 189x32]
-    Shape #115 [40,230 16x16]
-    Label #116 "Enter a port between 1 and 65535." [60,230 399x16]
-    Shape #117 [24,69 0x0] hidden
-    Label #118 "Enter a port between 1 and 65535." [24,69 0x0] hidden
-    Label #119 "Storage" [24,292 56x19]
-    Surface #120 [24,69 0x0] hidden
-    Surface #121 [24,317 451x68]
-    Label #122 "Cache size" [24,69 0x0] hidden
-    Label #123 "Cache size" [40,291 0x0] hidden
-    Label #124 "Cache size" [40,342 65x19]
-    Surface #125 [239,335 180x32]
-      Surface #126 [0,14 32x4]
-      Surface #127 [32,6 20x20]
-      Surface #128 [52,14 128x4]
-    Label #129 "2 GB" [427,342 32x19]
-    Divider #130 [24,357 0x0] hidden
-    Surface #131 [24,389 451x68]
-    Label #132 "Clear cache" [24,69 0x0] hidden
-    Label #133 "Clear cache" [40,363 0x0] hidden
-    Label #134 "Clear cache" [40,413 71x19]
-    Label #135 "1.2 GB used" [280,414 73x19]
-    Surface #136 [361,407 98x32]
-      Label #137 "Clear Cache" [12,7 74x19]
-    Label #138 "Diagnostics" [24,487 83x19]
-    Surface #139 [24,69 0x0] hidden
-    Surface #140 [24,512 451x72]
-    Label #141 "Export" [24,69 0x0] hidden
-    Label #142 "Export" [40,484 0x0] hidden
-    Label #143 "Export" [40,539 41x19]
-    Label #144 "55%" [162,529 29x19]
-    Surface #145 [162,556 180x4]
-      Surface #146 [0,0 0x4]
-      Surface #147 [0,0 99x4]
-      Surface #148 [99,0 81x4]
-    Surface #149 [350,528 109x32]
-      Label #150 "Cancel Export" [12,7 85x19]
-    Label #151 "Reset" [24,614 40x19]
-    Surface #152 [24,69 0x0] hidden
-    Surface #153 [24,639 451x68]
-    Label #154 "Reset all settings" [24,69 0x0] hidden
-    Label #155 "Reset all settings" [40,613 0x0] hidden
-    Label #156 "Reset all settings" [40,663 104x19]
-    Surface #157 [318,657 141x32]
-      Label #158 "Reset All Settings…" [12,7 117x19]
-    Label #159 "Your accounts are kept." [40,713 125x16]
+  Surface #25 [318,0 7x600]
+  Scroll #96 [321,0 499x600]
+    Label #97 "Advanced" [24,24 451x37]
+    Label #98 "Server" [24,69 46x19]
+    Surface #99 [24,69 0x0] hidden
+    Surface #100 [24,94 451x82]
+    Label #101 "Server URL *" [24,69 0x0] hidden
+    Label #102 "Server URL *" [40,96 0x0] hidden
+    Label #103 "Server URL *" [40,116 79x19]
+    Surface #104 [254,110 205x32]
+      TextInput #105 "not a url" [8,0 189x32]
+    Shape #106 [40,144 16x16]
+    Label #107 "Enter a URL that starts with https://" [60,144 399x16]
+    Shape #108 [24,69 0x0] hidden
+    Label #109 "Enter a URL that starts with https://" [24,69 0x0] hidden
+    Divider #110 [24,162 0x0] hidden
+    Surface #111 [24,180 451x82]
+    Label #112 "Port *" [24,69 0x0] hidden
+    Label #113 "Port *" [40,168 0x0] hidden
+    Label #114 "Port *" [40,202 37x19]
+    Surface #115 [254,196 205x32]
+      TextInput #116 "99999" [8,0 189x32]
+    Shape #117 [40,230 16x16]
+    Label #118 "Enter a port between 1 and 65535." [60,230 399x16]
+    Shape #119 [24,69 0x0] hidden
+    Label #120 "Enter a port between 1 and 65535." [24,69 0x0] hidden
+    Label #121 "Storage" [24,292 56x19]
+    Surface #122 [24,69 0x0] hidden
+    Surface #123 [24,317 451x68]
+    Label #124 "Cache size" [24,69 0x0] hidden
+    Label #125 "Cache size" [40,291 0x0] hidden
+    Label #126 "Cache size" [40,342 65x19]
+    Surface #127 [239,335 180x32]
+      Surface #128 [0,14 32x4]
+      Surface #129 [32,6 20x20]
+      Surface #130 [52,14 128x4]
+    Label #131 "2 GB" [427,342 32x19]
+    Divider #132 [24,357 0x0] hidden
+    Surface #133 [24,389 451x68]
+    Label #134 "Clear cache" [24,69 0x0] hidden
+    Label #135 "Clear cache" [40,363 0x0] hidden
+    Label #136 "Clear cache" [40,413 71x19]
+    Label #137 "1.2 GB used" [280,414 73x19]
+    Surface #138 [361,407 98x32]
+      Label #139 "Clear Cache" [12,7 74x19]
+    Label #140 "Diagnostics" [24,487 83x19]
+    Surface #141 [24,69 0x0] hidden
+    Surface #142 [24,512 451x72]
+    Label #143 "Export" [24,69 0x0] hidden
+    Label #144 "Export" [40,484 0x0] hidden
+    Label #145 "Export" [40,539 41x19]
+    Label #146 "55%" [162,529 29x19]
+    Surface #147 [162,556 180x4]
+      Surface #148 [0,0 0x4]
+      Surface #149 [0,0 99x4]
+      Surface #150 [99,0 81x4]
+    Surface #151 [350,528 109x32]
+      Label #152 "Cancel Export" [12,7 85x19]
+    Label #153 "Reset" [24,614 40x19]
+    Surface #154 [24,69 0x0] hidden
+    Surface #155 [24,639 451x68]
+    Label #156 "Reset all settings" [24,69 0x0] hidden
+    Label #157 "Reset all settings" [40,613 0x0] hidden
+    Label #158 "Reset all settings" [40,663 104x19]
+    Surface #159 [318,657 141x32]
+      Label #160 "Reset All Settings…" [12,7 117x19]
+    Label #161 "Your accounts are kept." [40,713 125x16]
+  Surface #95 [0,0 0x0] hidden
   alert "Reset all settings?"

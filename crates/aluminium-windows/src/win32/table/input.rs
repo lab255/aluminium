@@ -19,6 +19,7 @@ use super::super::fingers::Kept;
 use super::super::modals::Began;
 use super::super::pan::Ways;
 use super::super::util::{signed_x, signed_y, wheel_delta};
+use super::super::window::focus_cues_shown;
 use super::{
     invalidate, invalidate_header, layout, place_hosts, read, step_now, table_of, with, Table,
 };
@@ -186,31 +187,34 @@ pub(super) fn table_message(
         WM_GETDLGCODE => Some(LRESULT((DLGC_WANTARROWS | DLGC_WANTCHARS) as isize)),
         WM_SETFOCUS | WM_KILLFOCUS => {
             let focused = msg == WM_SETFOCUS;
+            // By what was used last, as everywhere (`cues.rs`).
+            let cues = !shared.shell.is_by_pointer() && focus_cues_shown(hwnd);
             let _ = with(shared, id, |t| {
                 t.focused = focused;
                 // Only the user's Tab brings it to the header, also when it comes back.
                 if !focused {
                     t.on_title = None;
                 }
-                // A focus that came by the keyboard shows its ring.
                 if focused {
-                    t.cues = !shared.shell.is_by_pointer();
+                    t.cues = cues;
                 }
                 t.state.dirty = true;
             });
             invalidate_header(shared, id);
             Some(LRESULT(0))
         }
-        // The window shows its focus visuals again: a key that moves the
-        // focus was used, though this one's stays (Tab, on the only stop).
+        // The window shows or hides its focus visuals, and the focus stays
+        // here (Tab, on the only stop; a menu, opened from here).
         WM_UPDATEUISTATE => {
+            const UIS_SET: usize = 1;
             const UIS_CLEAR: usize = 2;
             const UISF_HIDEFOCUS: usize = 0x1;
             let (action, what) = (wparam.0 & 0xFFFF, wparam.0 >> 16);
-            if action == UIS_CLEAR && what & UISF_HIDEFOCUS != 0 {
+            if matches!(action, UIS_SET | UIS_CLEAR) && what & UISF_HIDEFOCUS != 0 {
+                let shown = action == UIS_CLEAR;
                 let _ = with(shared, id, |t| {
-                    if t.focused && !t.cues {
-                        t.cues = true;
+                    if t.focused && t.cues != shown {
+                        t.cues = shown;
                         t.state.dirty = true;
                     }
                 });
