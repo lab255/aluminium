@@ -471,7 +471,7 @@ modal`, `content/modals.rs`):
 
 ## 5. `TextInput` and `Scroll`
 
-Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start`,
+Tested by `content_probe text`, `text-compose`, `text-given-back`, `scroll`, `scroll-start`,
 `scroll-field` and `behind`, and by `kinds_probe text`.
 
 - **Each edit is told in its place.** `TextChanging` comes in the call that

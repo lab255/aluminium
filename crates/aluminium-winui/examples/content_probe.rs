@@ -59,7 +59,7 @@ mod probe {
     mod wheel_cases;
 
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
@@ -149,6 +149,7 @@ mod probe {
             "scroll-field" => scroll_cases::field(),
             "scroll-field-wide" => scroll_cases::wide_field(),
             "text" => text_cases::text(),
+            "text-given-back" => text_cases::given_back(),
             "text-compose" => text_cases::composed(),
             "secure" => field_cases::secure(),
             "secure-refused" => field_cases::refused(),
