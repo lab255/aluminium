@@ -15,6 +15,8 @@ A page also scrolls from a text area in it that shows all its lines. So a finger
 straight down there does not select from line to line any more. A double tap, a pull
 sideways, the mouse and the keys select as before.
 
+The open choices of a `Select` scroll by a finger too. A tap chooses as before.
+
 ## Tab goes through one row of a table on Windows
 
 With the drawn Windows backend Tab went from a table through the controls in the cells

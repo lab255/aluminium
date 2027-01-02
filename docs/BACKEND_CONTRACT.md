@@ -2142,8 +2142,11 @@ view, a cell grid and a scroll indicator keep the finger, and a text area a pull
 sideways, which selects. One that shows all its lines leaves a pull up or down to what
 is round it. Known limit: where that scrolls, a finger that goes straight down in such a
 text area does not select from line to line. A double tap still selects a word, a pull
-sideways in its line, and the mouse and Shift with the arrow keys across lines. (Not yet: the choices of a native `Select` do not
-scroll by a finger there.) A Mac has no touch screen.
+sideways in its line, and the mouse and Shift with the arrow keys across lines. The open
+choices of a native `Select` scroll by a finger too, by whole choices, if there are more
+than the list shows; a pull chooses nothing and leaves the list open, and a tap that ends
+a swing chooses nothing (`select_list.rs`). Choices that are all in view leave the finger
+to Windows, which chooses where it lifts. A Mac has no touch screen.
 
 `Prop::Cursor(CursorKind)` sets the cursor shown while the pointer is over
 the widget (any kind), and during a capture by it. `CursorKind::Default`

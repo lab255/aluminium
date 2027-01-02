@@ -60,10 +60,29 @@ pub(super) fn ask(target: HWND, ways: Ways) {
     };
 }
 
-/// How far what a finger pulls goes with the message of `lparam`, pixels along and down,
-/// and where the finger is now; nowhere once the pull is over. It was at `last`. `None`:
-/// it is no pull.
-pub(super) fn step(last: POINTS, lparam: LPARAM) -> Option<(Option<POINTS>, (i32, i32))> {
+/// A finger that is down, or its swing after it.
+#[derive(Clone, Copy)]
+pub(super) struct Finger {
+    /// Where it was last, pixels.
+    at: POINTS,
+    pulls: bool,
+}
+
+impl Finger {
+    /// It lands.
+    pub(super) fn lands(at: POINTS) -> Self {
+        Self { at, pulls: false }
+    }
+}
+
+/// How far what `finger` pulls goes with the message of `lparam`, pixels along and down,
+/// and the finger now; none once the pull is over. `None`: it is no pull.
+///
+/// A finger that lands while an earlier one's swing goes on ends that, and Windows says so
+/// only after it has told of the landing. So nothing counts for it before its own pull
+/// begins.
+pub(super) fn step(finger: Finger, lparam: LPARAM) -> Option<(Option<Finger>, (i32, i32))> {
+    let last = finger.at;
     let handle = HGESTUREINFO(lparam.0 as *mut _);
     let mut told = GESTUREINFO {
         cbSize: std::mem::size_of::<GESTUREINFO>() as u32,
@@ -81,18 +100,24 @@ pub(super) fn step(last: POINTS, lparam: LPARAM) -> Option<(Option<POINTS>, (i32
         i32::from(last.x) - i32::from(at.x),
         i32::from(last.y) - i32::from(at.y),
     );
+    let begins = told.dwFlags & GF_BEGIN != 0;
+    if !begins && !finger.pulls {
+        return Some((Some(finger), (0, 0)));
+    }
     // The first one is at the place that it is a pull from.
-    let by = if told.dwFlags & GF_BEGIN == 0 {
-        by
-    } else {
-        (0, 0)
-    };
-    Some(((told.dwFlags & GF_END == 0).then_some(at), by))
+    let by = if begins { (0, 0) } else { by };
+    let now = Finger { at, pulls: true };
+    Some(((told.dwFlags & GF_END == 0).then_some(now), by))
 }
 
 thread_local! {
-    /// Where the finger that pulls in a popup was last, pixels.
-    static IN_POPUP: Cell<Option<POINTS>> = const { Cell::new(None) };
+    /// The finger in a popup.
+    static IN_POPUP: Cell<Option<Finger>> = const { Cell::new(None) };
+}
+
+/// Whether a finger pulls in a popup, or its swing goes on.
+pub(super) fn pulls_in_popup() -> bool {
+    IN_POPUP.get().is_some_and(|finger| finger.pulls)
 }
 
 /// A finger in a popup that scrolls up and down by itself (an open menu, a drawn
@@ -107,7 +132,7 @@ pub(super) fn in_popup(msg: u32, lparam: LPARAM, more: impl FnOnce() -> bool) ->
                 down: more(),
                 along: false,
             };
-            IN_POPUP.set(ways.down.then_some(told.ptsLocation));
+            IN_POPUP.set(ways.down.then(|| Finger::lands(told.ptsLocation)));
             ask(told.hwndTarget, ways);
             None
         }
