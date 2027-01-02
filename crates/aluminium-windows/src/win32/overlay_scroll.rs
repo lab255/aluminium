@@ -220,21 +220,30 @@ pub(super) fn has_more_lines(shared: &Rc<Win32Content>, id: WidgetId) -> bool {
     hwnd.and_then(of).is_some_and(Extent::overflows)
 }
 
-/// Scroll text area `id` down by the whole lines in `by` pixels: those that are left.
-pub(super) fn scroll_lines(shared: &Rc<Win32Content>, id: WidgetId, by: i32) -> i32 {
+/// Scroll text area `id` down by the whole lines in `by` pixels: those that are left, and
+/// whether it went, if it was to.
+pub(super) fn scroll_lines(
+    shared: &Rc<Win32Content>,
+    id: WidgetId,
+    by: i32,
+) -> (i32, Option<bool>) {
     let hwnd = match shared.try_state() {
         Ok(st) => st.widgets.get(&id.0).map(|w| w.hwnd),
         Err(_) => None,
     };
     let Some((hwnd, line)) = hwnd.and_then(|h| Some((h, super::subclass::line_height(h)?.max(1))))
     else {
-        return 0;
+        return (0, Some(false));
     };
-    if let Some(now) = extent(shared, id, WidgetKind::TextArea, hwnd).filter(|_| by / line != 0) {
-        let to = now.offset + by / line;
-        scroll_to(shared, id, WidgetKind::TextArea, hwnd, to);
-    }
-    by % line
+    let offset = || extent(shared, id, WidgetKind::TextArea, hwnd).map(|now| now.offset);
+    let went = (by / line != 0).then(|| {
+        let was = offset();
+        if let Some(was) = was {
+            scroll_to(shared, id, WidgetKind::TextArea, hwnd, was + by / line);
+        }
+        offset() != was
+    });
+    (by % line, went)
 }
 
 fn scroll_to(shared: &Rc<Win32Content>, id: WidgetId, kind: WidgetKind, hwnd: HWND, to: i32) {
