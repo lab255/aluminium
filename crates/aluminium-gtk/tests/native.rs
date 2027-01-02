@@ -84,6 +84,9 @@ mod pickers;
 #[path = "native/polish.rs"]
 mod polish;
 #[cfg(target_os = "linux")]
+#[path = "native/press_cut.rs"]
+mod press_cut;
+#[cfg(target_os = "linux")]
 #[path = "native/primitives.rs"]
 mod primitives;
 #[cfg(target_os = "linux")]
@@ -135,6 +138,7 @@ fn main() {
                 behind_again::CASES,
                 composition::CASES,
                 menu_focus::CASES,
+                press_cut::CASES,
                 conformance::CASES,
                 after_dialog::CASES,
                 primitives::CASES,

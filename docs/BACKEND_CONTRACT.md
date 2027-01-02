@@ -198,7 +198,9 @@ debug; ignore in release).
   hidden, disabled, or cannot take focus. The core puts focus requests at
   the end of a batch, after the frames. Report the resulting change with
   `FocusChanged`. A backend that scrolls to what gets the focus does not
-  where the pointer is held on it: a drag stays on what it was started on.
+  where the pointer is held on it, on something in it or on something it is
+  in: a drag stays on what it was started on, and a click that a press on a
+  row of a radio group began ends on that row.
 * `Quit` — exit the loop after this batch.
 * `SetMenuBar`, `SetStandardMenuBar`, `SetMenuItemState`, `ShowContextMenu`,
   `CloseContextMenu` — see [Menus](#menus).
