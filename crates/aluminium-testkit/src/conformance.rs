@@ -1156,12 +1156,17 @@ fn form() -> Scenario {
     .snapshot("end")
 }
 
-/// A click on an option of a drawn radio group gives the group the focus: the next
-/// arrow key chooses in it, and the control that had the focus keeps its value.
+/// A click on an option of a drawn radio group gives the group the focus on Windows
+/// and GNOME: the next arrow key chooses in it. On Apple's systems, where a click
+/// takes the focus from no control, the key goes to the one that had it.
 fn radio_click_focus() -> Scenario {
     Scenario::new("radio-click-focus", || {
         window("Click and key", || {
             let (volume, size) = (signal(5.0), signal(0));
+            let after_key = match click_takes_focus() {
+                true => (4.0, 2),
+                false => (3.0, 1),
+            };
             Column::new()
                 .gap(12.0)
                 .padding(16.0)
@@ -1181,6 +1186,15 @@ fn radio_click_focus() -> Scenario {
                 .child(Text::dynamic(move || {
                     format!("volume {} size {}", volume.get(), size.get())
                 }))
+                .child(Text::dynamic(move || {
+                    let went = (volume.get(), size.get()) == after_key;
+                    let text = if went {
+                        "as the system does"
+                    } else {
+                        "not yet"
+                    };
+                    text.to_string()
+                }))
                 .into()
         })
     })
@@ -1189,9 +1203,15 @@ fn radio_click_focus() -> Scenario {
     .expect_shown("volume 4 size 0")
     .pointer_click(Locator::text("Medium"))
     .expect_shown("volume 4 size 1")
-    .expect_focused(Locator::test_id("group"), true)
     .key(Key::ArrowDown)
-    .expect_shown("volume 4 size 2")
+    .expect_shown("as the system does")
+}
+
+/// Whether a click gives a control that is not for text the focus on the system
+/// that the app runs on.
+fn click_takes_focus() -> bool {
+    let platform = use_theme().with(|t| t.idiom.platform);
+    platform != aluminium_core::Platform::MacOS
 }
 
 /// `WindowResized` and `WindowCloseRequested` through the native window.
@@ -4964,12 +4984,18 @@ mod tests {
     use super::*;
 
     /// Scenarios whose steps go by what the platform has of its own: the
-    /// heights of controls and rows, and who has Return.
+    /// heights of controls and rows, who has Return, and what a click gives the
+    /// focus.
     #[test]
     fn what_goes_by_the_platform_passes_on_each_ones_metrics() {
         use crate::{DriverTarget, HeadlessDriver};
         use aluminium_core::Platform;
-        for name in ["modal-dialog", "color-picker-flyout", "table-sort"] {
+        for name in [
+            "modal-dialog",
+            "color-picker-flyout",
+            "table-sort",
+            "radio-click-focus",
+        ] {
             let all = scenarios();
             let scenario = all.iter().find(|s| s.name == name).expect(name);
             for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {

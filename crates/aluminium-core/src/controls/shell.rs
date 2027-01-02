@@ -163,6 +163,16 @@ fn return_presses_focused_button() -> bool {
     matches!(platform, Platform::Windows | Platform::Linux)
 }
 
+/// Whether a press on a control that is not for text gives it the focus on the
+/// platform whose idiom applies, as on its own controls: yes on Windows and GNOME,
+/// no on macOS and iPadOS, where the focus stays in the text field that has it.
+pub(super) fn press_takes_focus() -> bool {
+    use crate::theme::Platform;
+    let platform =
+        crate::runtime::with_current_host(|host, _, _| host.platform()).unwrap_or(Platform::MacOS);
+    matches!(platform, Platform::Windows | Platform::Linux)
+}
+
 /// The native control a themed control with accessibility role `role`
 /// stands in for, for layout. A segmented control (a radio group to
 /// assistive technology) sizes like one.

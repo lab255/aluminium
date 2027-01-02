@@ -4,7 +4,7 @@
 use super::button::label_text;
 use super::dispatch::{reader, take_value, Common};
 use super::glyphs;
-use super::shell::{Keys, Shell};
+use super::shell::{press_takes_focus, Keys, Shell};
 use super::state::{painted_background, Flags, Machine, Painter};
 use crate::protocol::{
     AccessibilityRole, Appearance, ColorValue, ControlSize, Key, Prop, Rgba, Stroke, SystemColor,
@@ -531,6 +531,7 @@ fn radio(props: RadioProps, events: ChoiceEvents, mut common: Common) -> View {
     let font = Rc::new(common.font.clone());
     let group = &mut common.interaction.focus_handle;
     let group = group.get_or_insert_with(FocusHandle::new).clone();
+    let group = press_takes_focus().then_some(group);
     let rows = {
         let choice = choice.clone();
         let machine = machine.clone();
@@ -564,15 +565,15 @@ fn radio(props: RadioProps, events: ChoiceEvents, mut common: Common) -> View {
     surface.into()
 }
 
-/// One radio button: its circle and its text. A press on it gives `group` the
-/// focus, as a press on any control does, and a click picks it. It is part of the
-/// group's one accessibility element.
+/// One radio button: its circle and its text. A press on it gives `group`, if any,
+/// the focus, and a click picks it. It is part of the group's one accessibility
+/// element.
 #[allow(clippy::too_many_arguments)]
 fn radio_row(
     theme: &ThemeHandle,
     machine: &Machine,
     choice: &Choice,
-    group: &FocusHandle,
+    group: &Option<FocusHandle>,
     index: usize,
     item: String,
     size: ControlSize,
@@ -658,7 +659,9 @@ fn radio_row(
             if e.button == Some(crate::protocol::PointerButton::Primary) {
                 own.pointer(&e);
                 if e.phase == crate::protocol::PointerPhase::Down && own.is_enabled() {
-                    group.focus();
+                    if let Some(group) = &group {
+                        group.focus();
+                    }
                 }
             }
         })
