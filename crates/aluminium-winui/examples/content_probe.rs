@@ -146,6 +146,7 @@ mod probe {
             "close-open" => kinds_cases::close_open(),
             "scroll" => scroll_cases::scroll(),
             "scroll-start" => scroll_cases::at_start(),
+            "scroll-focus" => scroll_cases::focus(),
             "text" => text_cases::text(),
             "text-compose" => text_cases::composed(),
             "secure" => field_cases::secure(),
