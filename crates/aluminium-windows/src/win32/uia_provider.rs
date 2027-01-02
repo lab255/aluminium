@@ -50,11 +50,13 @@ use windows::Win32::UI::Accessibility::{
     UIA_InvokePatternId, UIA_IsContentElementPropertyId, UIA_IsControlElementPropertyId,
     UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId, UIA_IsRequiredForFormPropertyId,
     UIA_LocalizedControlTypePropertyId, UIA_NamePropertyId, UIA_ProgressBarControlTypeId,
-    UIA_RangeValuePatternId, UIA_RangeValueValuePropertyId, UIA_SliderControlTypeId,
-    UIA_SpinnerControlTypeId, UIA_TextControlTypeId, UIA_ThumbControlTypeId, UIA_ValuePatternId,
-    UIA_ValueValuePropertyId, UiaClientsAreListening, UiaHostProviderFromHwnd,
-    UiaRaiseAutomationPropertyChangedEvent, UiaReturnRawElementProvider, UiaRootObjectId,
-    UIA_E_ELEMENTNOTENABLED, UIA_PATTERN_ID, UIA_PROPERTY_ID,
+    UIA_RangeValueLargeChangePropertyId, UIA_RangeValueMaximumPropertyId,
+    UIA_RangeValueMinimumPropertyId, UIA_RangeValuePatternId, UIA_RangeValueSmallChangePropertyId,
+    UIA_RangeValueValuePropertyId, UIA_SliderControlTypeId, UIA_SpinnerControlTypeId,
+    UIA_TextControlTypeId, UIA_ThumbControlTypeId, UIA_ValuePatternId, UIA_ValueValuePropertyId,
+    UiaClientsAreListening, UiaHostProviderFromHwnd, UiaRaiseAutomationPropertyChangedEvent,
+    UiaReturnRawElementProvider, UiaRootObjectId, UIA_E_ELEMENTNOTENABLED, UIA_PATTERN_ID,
+    UIA_PROPERTY_ID,
 };
 
 /// The heading provider. It holds plain data; each call reads the widget
@@ -275,7 +277,7 @@ fn told_without_focus(shared: &Win32Content, id: WidgetId, hwnd: HWND) -> bool {
 }
 
 /// Widget `id`'s `AccessibilityRange` was `was`: tell whoever listens what
-/// its value is now.
+/// its limits, its step and its value are now.
 pub(super) fn range_changed(
     shared: &Rc<Win32Content>,
     id: WidgetId,
@@ -305,12 +307,18 @@ pub(super) fn range_changed(
         // SAFETY: a provider of this thread; UIA takes its own reference.
         let _ = unsafe { UiaRaiseAutomationPropertyChangedEvent(&provider, property, &old, &new) };
     };
-    if was.value != now.value {
-        raise(
-            UIA_RangeValueValuePropertyId,
-            was.value.into(),
-            now.value.into(),
-        );
+    // The value last: a client that hears of it knows its limits by then.
+    let large = |range: &AccessibilityRange| large_change(range.min, range.max);
+    for (property, old, new) in [
+        (UIA_RangeValueMinimumPropertyId, was.min, now.min),
+        (UIA_RangeValueMaximumPropertyId, was.max, now.max),
+        (UIA_RangeValueSmallChangePropertyId, was.step, now.step),
+        (UIA_RangeValueLargeChangePropertyId, large(was), large(&now)),
+        (UIA_RangeValueValuePropertyId, was.value, now.value),
+    ] {
+        if old != new {
+            raise(property, old.into(), new.into());
+        }
     }
     if was.words() != now.words() {
         let words = |range: &AccessibilityRange| text_variant(range.words().unwrap_or_default());
@@ -367,6 +375,11 @@ pub(super) fn press_value(shared: &Rc<Win32Content>, hwnd: HWND, value: f64) {
         event.click_count = 1;
         shared.shell.deliver_now(Event::Pointer(event));
     }
+}
+
+/// What a client is told that a large step is.
+fn large_change(min: f64, max: f64) -> f64 {
+    (max - min) / 10.0
 }
 
 /// The roles a range provider serves, for a surface that has limits.
@@ -517,7 +530,7 @@ impl IRangeValueProvider_Impl for RangeProvider_Impl {
         Ok(self.state()?.map_or(0.0, |r| r.min))
     }
     fn LargeChange(&self) -> Result<f64> {
-        Ok(self.state()?.map_or(0.0, |r| (r.max - r.min) / 10.0))
+        Ok(self.state()?.map_or(0.0, |r| large_change(r.min, r.max)))
     }
     fn SmallChange(&self) -> Result<f64> {
         Ok(self
