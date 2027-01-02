@@ -511,6 +511,12 @@ impl Shell {
         super::dispatch::queue_key(self.shared(), waiting);
     }
 
+    /// The key that `msg` presses, with the modifiers held, unless an input method
+    /// has it or the protocol has no name for it.
+    pub(super) fn pressed_key(&self, msg: &MSG) -> Option<(Key, Modifiers)> {
+        super::keyboard::pressed(msg)
+    }
+
     /// A key comes to the page of `widget` in `window`, which has the focus.
     /// Whether the app has it, and the page does not get it: what it does
     /// waits in the queue then.

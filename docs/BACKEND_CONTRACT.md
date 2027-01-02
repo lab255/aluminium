@@ -2815,8 +2815,11 @@ Without it, the core shows the URL as a label.
   Shift. Any other key is the app's if steps 3 and 4 find an enabled button or
   menu item for it, in reach of a modal surface if one is shown, and the page
   hears nothing of its press. What nobody in the window uses is the page's.
-  The page is not asked whether it has a use for a key, as the engines of
-  Windows and Linux do not say.
+  The page is not asked whether it has a use for a key that the app has.
+  WebView2 documents no way to hear of that
+  ([`AcceleratorKeyPressed`](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2controller#add_acceleratorkeypressed)).
+  WebKitGTK sends a key again that the page left unused (measured with
+  2.52.6), which this rule does not need.
   * Where the window has a menu bar of its own (Windows), F10 and Alt with the
     first letter of a title are the bar's, and F6 goes to the toolbar. While a
     modal surface is shown, and without a bar, they are the page's.

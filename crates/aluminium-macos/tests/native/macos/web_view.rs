@@ -1968,8 +1968,8 @@ fn web_keys_order() {
     *p.action.borrow_mut() = Some(Box::new(move || n.set(n.get() + 1)));
     p.click_until("field", |p| p.js("document.activeElement.id") == "field");
     p.js(
-        "window.keys = []; document.addEventListener('keydown', e => { \
-            keys.push(e.key); if (window.veto) e.preventDefault(); }); 'ok'",
+        "(() => { window.keys = []; document.addEventListener('keydown', e => {
+            keys.push(e.key); if (window.veto) e.preventDefault(); }); return 'ok'; })()",
     );
     for (page_uses, apps) in [("true", 0), ("false", 1)] {
         p.js(&format!("window.veto = {page_uses}"));

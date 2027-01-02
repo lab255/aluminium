@@ -434,7 +434,7 @@ fn key(shared: &Rc<Win32Content>, id: WidgetId, args: ICoreWebView2AcceleratorKe
         COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN => WM_SYSKEYDOWN,
         _ => return,
     };
-    let pressed = super::keyboard::pressed(&MSG {
+    let pressed = shared.shell.pressed_key(&MSG {
         message,
         wParam: WPARAM(number as usize),
         ..Default::default()
