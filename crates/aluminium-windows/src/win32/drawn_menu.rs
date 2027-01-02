@@ -2067,8 +2067,12 @@ fn menu_message(
                 let l = &levels[level];
                 (level, l.view().max_scroll > 0)
             };
-            let by = super::pan::in_popup(hwnd, msg, lparam, || more)?;
-            scroll_pixels(shared, level, by);
+            let under = |_| super::pan::Under {
+                more,
+                scrolls: true,
+            };
+            let scroll = |by| Some(scroll_pixels(shared, level, by));
+            super::pan::in_popup(hwnd, msg, lparam, under, scroll)?;
             Some(LRESULT(0))
         }
         // The shadow is not the menu: what is under it takes the pointer.

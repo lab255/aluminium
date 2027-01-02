@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{WidgetId, WidgetKind};
 
-use super::pan::{ask, step, Finger, Ways};
+use super::pan::{ask, landed, step, Finger, Ways};
 use super::table::input::{self as table, Scroll};
 use super::util::key;
 use super::Win32Content;
@@ -110,6 +110,34 @@ fn pulled_from(
     Ok(None)
 }
 
+/// Whether screen point `point` in window `at` is in what scrolls with `of`: not on its own
+/// scroll indicator, which stays where it is.
+fn is_in(shared: &Rc<Win32Content>, of: Pulled, mut at: HWND, point: POINTS) -> bool {
+    while !at.is_invalid() {
+        match of {
+            Pulled::Table(of) => match table::pulls(shared, at, (point.x.into(), point.y.into())) {
+                Ok(Some((id, _))) if id == of => return true,
+                Ok(_) => {}
+                Err(Kept) => return false,
+            },
+            Pulled::Scroll(of) | Pulled::Lines(of, _) => {
+                let Ok(st) = shared.try_state() else {
+                    return false;
+                };
+                if super::overlay_scroll::scrolled_by(&st, at) == Some(of) {
+                    return false;
+                }
+                if st.widget_ids.get(&key(at)) == Some(&of) {
+                    return true;
+                }
+            }
+        }
+        // SAFETY: a plain query.
+        at = unsafe { GetParent(at) }.unwrap_or_default();
+    }
+    false
+}
+
 /// `WM_GESTURENOTIFY`: a finger lands on a window in a top-level one.
 pub(super) fn lands(shared: &Rc<Win32Content>, lparam: LPARAM) {
     // SAFETY: what the message points at, for its length.
@@ -117,10 +145,14 @@ pub(super) fn lands(shared: &Rc<Win32Content>, lparam: LPARAM) {
         return;
     };
     let (target, at) = (told.hwndTarget, told.ptsLocation);
-    shared.pull.set(None);
+    let swinging = shared.pull.take().filter(|pull| pull.finger.swings());
+    let swinging = swinging.filter(|pull| is_in(shared, pull.of, target, at));
+    landed(swinging.is_some());
     let in_reach = super::set_aside::in_reach(shared, target);
     let pulled = match in_reach.then(|| pulled_from(shared, target, at)) {
         Some(Ok(pulled)) => pulled,
+        // It is none of what pulls by itself there either, but can pull on.
+        Some(Err(Kept)) if swinging.is_some() => swinging.map(|pull| (pull.of, pull.ways)),
         // The finger is not ours, and a window keeps what it was asked for an earlier
         // one: it is asked for no pull. One that was never asked is as Windows has it,
         // which a log view scrolls by.
@@ -133,7 +165,7 @@ pub(super) fn lands(shared: &Rc<Win32Content>, lparam: LPARAM) {
     let ways = pulled.map_or(Ways::default(), |(_, ways)| ways);
     shared.pull.set(pulled.map(|(of, ways)| Pull {
         of,
-        finger: Finger::lands(at),
+        finger: Finger::lands(target, at),
         ways,
     }));
     // SAFETY: a live window of this thread, and a mark that is never followed and goes
@@ -149,44 +181,55 @@ pub(super) fn pulls(shared: &Rc<Win32Content>, lparam: LPARAM) -> Option<LRESULT
     shared.pull.set(now.map(|finger| Pull { finger, ..pull }));
     let down = if pull.ways.down { by.1 } else { 0 };
     let along = if pull.ways.along { by.0 } else { 0 };
-    go(shared, pull.of, down, along);
+    let went = go(shared, pull.of, down, along);
+    if let (Some(pull), Some(went)) = (shared.pull.get(), went) {
+        let finger = pull.finger.went(went);
+        shared.pull.set(Some(Pull { finger, ..pull }));
+    }
     Some(LRESULT(0))
 }
 
 /// What was pulled goes `down` and `along` by so many pixels, if it is there and in
-/// reach: a dialog may have come over it.
-fn go(shared: &Rc<Win32Content>, of: Pulled, down: i32, along: i32) {
+/// reach: a dialog may have come over it. Whether it went, if it was to
+/// ([`Finger::went`]).
+fn go(shared: &Rc<Win32Content>, of: Pulled, down: i32, along: i32) -> Option<bool> {
     let behind = |id| match shared.try_state() {
         Ok(st) => super::widget_keys::behind_modal(&st, id),
         Err(_) => true,
     };
+    if (down, along) == (0, 0) {
+        return None;
+    }
     match of {
         Pulled::Table(id) => {
-            if table::in_reach(shared, id) {
-                let scale = f64::from(super::table::table_dpi(shared, id)) / 96.0;
-                if down != 0 {
-                    table::scroll(shared, id, Scroll::By(f64::from(down) / scale));
-                }
-                if along != 0 {
-                    table::scroll(shared, id, Scroll::SidewaysBy(f64::from(along) / scale));
-                }
+            if !table::in_reach(shared, id) {
+                return Some(false);
             }
+            let scale = f64::from(super::table::table_dpi(shared, id)) / 96.0;
+            let goes = |by: i32, how: fn(f64) -> Scroll| {
+                by != 0 && table::scroll(shared, id, how(f64::from(by) / scale))
+            };
+            let went = goes(down, Scroll::By);
+            Some(goes(along, Scroll::SidewaysBy) || went)
         }
         Pulled::Lines(id, rest) => {
             if behind(id) {
-                return;
+                return Some(false);
             }
-            let rest = super::overlay_scroll::scroll_lines(shared, id, rest + down);
+            let (rest, went) = super::overlay_scroll::scroll_lines(shared, id, rest + down);
             if let Some(pull) = shared.pull.get().filter(|pull| pull.of == of) {
                 let of = Pulled::Lines(id, rest);
                 shared.pull.set(Some(Pull { of, ..pull }));
             }
+            went
         }
         Pulled::Scroll(id) => {
-            let now = super::frames::snapshot_scroll(shared, id);
-            if let Some((offset, ..)) = now.filter(|_| !behind(id) && down != 0) {
-                super::frames::scroll_to(shared, id, offset + down);
-            }
+            let offset = || super::frames::snapshot_scroll(shared, id).map(|now| now.0);
+            let Some(was) = offset().filter(|_| !behind(id)) else {
+                return Some(false);
+            };
+            super::frames::scroll_to(shared, id, was + down);
+            Some(offset() != Some(was))
         }
     }
 }
