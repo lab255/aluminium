@@ -398,6 +398,20 @@ it as a user does, through the widget that has the control's role:
 
 The same scenarios, steps and expectations run both ways.
 
+**GTK.** `native` on Linux runs on the metrics that GTK gives an app, so the core
+knows that it is on GNOME and a scenario that differs by platform expects what
+is right there. Text has the headless measurer's width, as on Win32.
+`ALUMINIUM_GTK_ADWAITA=0` runs the same without libadwaita.
+
+Every scenario is a process of its own on one X server. What one leaves behind,
+such as a button that is down, is there for the next as long as some client stays
+on the display: with the session bus inside `xvfb-run`, its services do. With the
+bus outside, as CI has it, the server starts anew when the last client goes, and
+hides it. So a scenario that fails only after others, and only in one of the two
+orders, has found something that is left behind. A scenario that ends with a
+button still down fails on every platform for that reason; one that means to
+(to capture what is pressed) says so with `Scenario::ends_pressed`.
+
 **WinUI.** The optional WinUI content runs the same scenarios, on Windows
 beside Win32, as a platform of its own, `winui`:
 `ALUMINIUM_CONFORMANCE=winui` in a build with the feature `winui` of

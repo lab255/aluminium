@@ -1129,7 +1129,12 @@ impl CellView {
                 _ => return,
             }
         };
-        let click_count = u32::try_from(event.clickCount()).unwrap_or(1).max(1);
+        let click_count = match phase {
+            PointerPhase::Down | PointerPhase::Up => {
+                u32::try_from(event.clickCount()).unwrap_or(1).max(1)
+            }
+            _ => 0,
+        };
         let pointer = PointerEvent::new(self.id(), phase, at.0, at.1)
             .button(Some(button))
             .modifiers(modifiers_of(event.modifierFlags()))

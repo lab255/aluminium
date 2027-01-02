@@ -614,13 +614,11 @@ impl Shared {
         core: UiCore,
         app: Option<gtk4::Application>,
         layout_measurer: Option<Rc<dyn TextMeasurer>>,
+        platform_metrics: bool,
         frame_check: Rc<check::FrameCheck>,
     ) -> Rc<Self> {
         font_copies::sweep_once();
         let measurer = measure::GtkMeasurer::new();
-        // A substituted measurer (the test driver's heuristic) comes with
-        // the core's default metrics, so frames equal the headless
-        // backend's.
         let css = css::AppCss::new();
         let system_appearance = appearance::SystemAppearance::new();
         let accent = accent::AccentCss::new();
@@ -630,10 +628,12 @@ impl Shared {
         // Before any window: the read flips the theme's variant.
         let palette = palette::Palette::read();
         palette::install(palette);
-        let metrics = if layout_measurer.is_some() {
-            metrics::Metrics::core_default()
-        } else {
+        // Without the platform's, a test driver's frames are those of the
+        // headless backend.
+        let metrics = if platform_metrics {
             metrics::Metrics::measured(&measurer, &css, palette)
+        } else {
+            metrics::Metrics::core_default()
         };
         let layout_measurer = layout_measurer.unwrap_or_else(|| Rc::new(measurer.clone()));
         let hold = app.as_ref().map(|app| app.hold());
@@ -818,7 +818,7 @@ pub(crate) fn run(core: UiCore, application_id: Option<&str>) -> Result<(), AluE
         let Some(core) = boot.borrow_mut().take() else {
             return;
         };
-        let shared = Shared::new(core, Some(app.clone()), None, check.clone());
+        let shared = Shared::new(core, Some(app.clone()), None, true, check.clone());
         // The application's `quit` action (the desktop's Quit for the app)
         // goes through termination, never around the core.
         let quit_action = gio::SimpleAction::new("quit", None);
