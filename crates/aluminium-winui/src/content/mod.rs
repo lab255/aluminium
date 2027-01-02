@@ -936,7 +936,14 @@ impl Content for WinUiContent {
             true => FocusState::Keyboard,
             false => FocusState::Programmatic,
         };
-        widget.focus(&self.shell, state).unwrap_or(Focused::Moved)
+        let focused = widget.focus(&self.shell, state).unwrap_or(Focused::Moved);
+        // XAML scrolls to it only after Tab. A press keeps what it is on under
+        // the pointer.
+        if focused == Focused::Moved && !pointer::holds(self, &widget) {
+            let (id, part, moved) = (widget.id, None, Vec::new());
+            self.report(self.show(Wish { id, part, moved }));
+        }
+        focused
     }
 
     fn enter(&self, window: WindowId, at: Enter, _from: HWND) -> bool {

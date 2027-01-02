@@ -78,6 +78,18 @@ pub(super) fn is_held(content: &WinUiContent, window: WindowId) -> bool {
     all.any(|widget| widget.control.pointer().is_some_and(|p| p.is_held()))
 }
 
+/// Whether the user holds a press on `widget`, on something it is in or on
+/// something in it.
+pub(super) fn holds(content: &WinUiContent, widget: &Widget) -> bool {
+    let all = content.widgets_in(widget.window).into_iter();
+    let is_held = |held: &Widget| held.control.pointer().is_some_and(|p| p.is_held());
+    let mut held = all.map(|(_, held)| held).filter(|held| is_held(held));
+    let is_in = |inner: &Widget, outer: &Widget| {
+        inner.id == outer.id || widgets::around(content, inner).any(|around| around.id == outer.id)
+    };
+    held.any(|held| is_in(&held, widget) || is_in(widget, &held))
+}
+
 /// `event` of a surface or a shape as the core gets it, now that its turn has
 /// come; `late`: whether a dialog has come over a widget since it happened.
 pub(super) fn telling(
