@@ -13,6 +13,9 @@
 //!   reported as an expected failure, with its reason); one that passes
 //!   fails the run, as does any unlisted failure or a stale entry. Failing
 //!   to start natively (no display, no backend) is an error.
+//! * `native-controls`: Win32 once more, with the common controls in the place
+//!   of those that the kit draws, which `native` runs on there. Judged by
+//!   `expected-fail/windows-native-controls.txt`.
 //! * `headless`: the loopback `HeadlessDriver`, through the same runner and
 //!   comparison. Every scenario must pass; the lists do not apply.
 //! * `ios-simulator`: the UIKit backend, in a simulator, from a Mac: each
@@ -300,6 +303,8 @@ mod group {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
     Native,
+    /// Win32 with the common controls.
+    NativeControls,
     Headless,
     /// The UIKit backend in an iOS simulator, driven from this Mac.
     Simulator,
@@ -312,6 +317,7 @@ impl Mode {
     fn platform(self) -> Option<&'static str> {
         match self {
             Mode::Native => conformance::current_platform(),
+            Mode::NativeControls => Some(conformance::WINDOWS_NATIVE_CONTROLS),
             Mode::Headless => None,
             Mode::Simulator => Some("ios"),
             Mode::WinUi => Some(conformance::WINUI),
@@ -321,6 +327,7 @@ impl Mode {
     fn name(self) -> &'static str {
         match self {
             Mode::Native => "native",
+            Mode::NativeControls => "native-controls",
             Mode::Headless => "headless",
             Mode::Simulator => "ios-simulator",
             Mode::WinUi => "winui",
@@ -492,6 +499,12 @@ fn mode() -> Result<Mode, String> {
             ),
         };
     }
+    if std::env::var("ALUMINIUM_CONFORMANCE").as_deref() == Ok(Mode::NativeControls.name()) {
+        return match cfg!(target_os = "windows") {
+            true => Ok(Mode::NativeControls),
+            false => Err("ALUMINIUM_CONFORMANCE=native-controls needs Windows".into()),
+        };
+    }
     if !aluminium_testkit::native::conformance_asked_for()? {
         if std::env::var_os("ALUMINIUM_CONFORMANCE").is_none() {
             println!(
@@ -616,6 +629,7 @@ fn run_all() -> i32 {
         selected.len(),
         match mode {
             Mode::Native => conformance::current_platform().unwrap_or("native"),
+            Mode::NativeControls => conformance::WINDOWS_NATIVE_CONTROLS,
             Mode::Headless => "headless loopback",
             Mode::Simulator => "ios, in the simulator",
             Mode::WinUi => "winui",
@@ -623,7 +637,7 @@ fn run_all() -> i32 {
     );
     let mut outcomes = Vec::new();
     for scenario in selected {
-        let on_this_desktop = matches!(mode, Mode::Native | Mode::WinUi);
+        let on_this_desktop = matches!(mode, Mode::Native | Mode::NativeControls | Mode::WinUi);
         if on_this_desktop && scenario.composes() && !may_compose() {
             println!(
                 "{} ... skipped: a composition makes Windows write to the user's registry; \
@@ -692,7 +706,7 @@ fn run_all() -> i32 {
             }
             i32::from(failed > 0 || bad_lists > 0)
         }
-        Mode::Native | Mode::Simulator | Mode::WinUi => {
+        Mode::Native | Mode::NativeControls | Mode::Simulator | Mode::WinUi => {
             let platform = mode.platform().expect("a native mode has a platform");
             let list = match conformance::expected_failures(platform) {
                 Ok(list) => list,
@@ -1085,7 +1099,7 @@ fn child(name: &str) -> i32 {
     }));
     let outcome = panic::catch_unwind(AssertUnwindSafe(|| match fault {
         // The backend itself, not the faulty driver.
-        Some(_) if name == SELF_TEST_BUTTON => run_native(&scenario),
+        Some(_) if name == SELF_TEST_BUTTON => run_native(&scenario, mode),
         Some(fault) => run_self_test_child(&scenario, &fault),
         None => run_one(&scenario, mode),
     }));
@@ -1123,7 +1137,7 @@ fn run_one(scenario: &Scenario, mode: Mode) -> Result<(), Failure> {
                 .map_err(|e| Failure::of_error(&e))
         }
         // A child in the simulator is told `native`.
-        Mode::Native | Mode::Simulator => run_native(scenario),
+        Mode::Native | Mode::NativeControls | Mode::Simulator => run_native(scenario, mode),
         Mode::WinUi => run_winui(scenario),
     }
 }
@@ -1142,14 +1156,29 @@ fn run_winui(_: &Scenario) -> Result<(), Failure> {
     Err(Failure::process("no backend", "this build has no WinUI"))
 }
 
+#[cfg(target_os = "windows")]
+fn launch_native(app: App, mode: Mode) -> Result<aluminium_testkit::native::NativeDriver, String> {
+    use aluminium_testkit::native::{launch_with_metrics, Controls};
+    let controls = match mode {
+        Mode::NativeControls => Controls::Native,
+        _ => Controls::Auto,
+    };
+    launch_with_metrics(app, controls)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "ios"))]
+fn launch_native(app: App, _: Mode) -> Result<aluminium_testkit::native::NativeDriver, String> {
+    aluminium_testkit::native::launch(app)
+}
+
 #[cfg(any(
     target_os = "macos",
     target_os = "windows",
     target_os = "linux",
     target_os = "ios"
 ))]
-fn run_native(scenario: &Scenario) -> Result<(), Failure> {
-    let driver = aluminium_testkit::native::launch(scenario.app()).map_err(Failure::start)?;
+fn run_native(scenario: &Scenario, mode: Mode) -> Result<(), Failure> {
+    let driver = launch_native(scenario.app(), mode).map_err(Failure::start)?;
     #[cfg(target_os = "ios")]
     let mut driver = driver;
     #[cfg(target_os = "ios")]
@@ -1256,7 +1285,7 @@ fn run_native(scenario: &Scenario) -> Result<(), Failure> {
     target_os = "linux",
     target_os = "ios"
 )))]
-fn run_native(_: &Scenario) -> Result<(), Failure> {
+fn run_native(_: &Scenario, _: Mode) -> Result<(), Failure> {
     Err(Failure::process(
         "no backend",
         "this platform has no native backend",

@@ -1434,6 +1434,10 @@ impl Shared {
             return;
         };
 
+        // For a key's role only: UIKit is not told of it yet.
+        if let Prop::AccessibilityHidden(hidden) = prop {
+            entry.input.unseen = hidden && entry.kind == WidgetKind::Surface;
+        }
         match prop {
             Prop::Focusable(value) => {
                 entry.input.focusable = value;
