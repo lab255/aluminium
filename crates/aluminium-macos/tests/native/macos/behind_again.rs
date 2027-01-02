@@ -23,7 +23,7 @@ use objc2_app_kit::{
 use objc2_foundation::{ns_string, NSDate, NSDefaultRunLoopMode, NSPoint, NSRunLoop};
 
 use super::behind::inside;
-use super::common::{driver, hold_button, make_key, only, SETTLE};
+use super::common::{driver, hold_button, make_key, only, wait_for, SETTLE};
 use super::focus::{key_down, press, PLAIN};
 
 pub const TESTS: &[(&str, fn())] = &[
@@ -1037,9 +1037,9 @@ fn a_drag_over_cells_that_is_over_scrolls_nothing() {
             f.scroll(0..6, 1);
         }
     });
-    driver.pump(SETTLE);
     let id = only(&driver, WidgetKind::CellGrid);
     let line = |driver: &MacosTestDriver| driver.cells_scrolled_line(id).unwrap();
+    wait_for(&mut driver, "the lines in the grid", |d| line(d) == 200.0);
     let last = line(&driver);
     let (x, y) = middle(&driver, id);
     let primary = PointerButton::Primary;

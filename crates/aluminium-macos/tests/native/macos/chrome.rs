@@ -1493,8 +1493,9 @@ fn search_now(driver: &mut MacosTestDriver) {
 
 /// `FocusToolbarItem` for a field that was left empty in a narrow window,
 /// where the toolbar closes it to a button: it opens with the focus and keeps
-/// it, and takes typing. (macOS 26 takes the focus from it on the way.) The window is key in one round, and in the other a
-/// second window is, and both stay so.
+/// it, and takes typing. (macOS 26 takes the focus from it on the way.) The
+/// window is key in one round, and in the other a second window is, and both
+/// stay so.
 fn focusing_a_search_field_that_closed_to_a_button_opens_it() {
     for placement in [ToolbarPlacement::Primary, ToolbarPlacement::Search] {
         for key in [true, false] {
@@ -1989,26 +1990,17 @@ fn the_toolbar_tracking_separator_lines_up_with_the_divider() {
         (separator_x - divider_x).abs() <= 1.0,
         "separator centred at {separator_x} ({separator:?}), divider centred at {divider_x}"
     );
-    // It follows a drag.
+    // It follows a drag, as the window next draws.
     driver.drag_split_divider(split, 0, 300.0).unwrap();
-    driver.pump(SETTLE);
-    let separator = driver
-        .toolbar_item_frame(window, "aluminium.tracking-separator")
-        .unwrap();
-    let divider_x = view
-        .convertPoint_toView(
-            NSPoint::new(
-                f64::from(driver.split_divider_x(split, 0).unwrap()) + 0.5,
-                0.0,
-            ),
-            None,
-        )
-        .x;
-    let separator_x = separator.origin.x + separator.size.width / 2.0;
-    assert!(
-        (separator_x - divider_x).abs() <= 1.0,
-        "after the drag: separator centred at {separator_x}, divider centred at {divider_x}"
-    );
+    assert_eq!(driver.split_divider_x(split, 0), Some(300.0));
+    let divider_x = view.convertPoint_toView(NSPoint::new(300.5, 0.0), None).x;
+    wait_for(&mut driver, "the separator to the divider", |driver| {
+        let separator = driver
+            .toolbar_item_frame(window, "aluminium.tracking-separator")
+            .unwrap();
+        let separator_x = separator.origin.x + separator.size.width / 2.0;
+        (separator_x - divider_x).abs() <= 1.0
+    });
 }
 
 thread_local!(static SPLIT_ON: RefCell<Option<Signal<bool>>> = const { RefCell::new(None) });
