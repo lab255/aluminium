@@ -3549,7 +3549,7 @@ fn scroll_to_visible() -> Scenario {
 /// still scrolls a far widget into view, and a text area with overlay bars
 /// takes text. Each shows the presentation it was given
 /// ([`Field::ScrollBars`]), and the scroll view's follows a signal. A
-/// backend that honours neither presentation is not asked.
+/// backend is not asked about a presentation that it does not honour.
 fn scroll_bars() -> Scenario {
     Scenario::new("scroll-bars", || {
         let bars = signal(ScrollBars::Classic);
