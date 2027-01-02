@@ -557,14 +557,19 @@ so the two can be compared.
   | a key | | a key | yes |
   | a key | | the pointer | no |
 
+  A key that takes away what has the focus, and moves the focus to what comes
+  in its place (Return on a button that brings the next page), closes no
+  surface: it counts.
+
   `UiCore::surface_counts` tells a backend whether a key opened or closed a
   dialog or a popover. A toolbar's items follow the same rule. Where the
-  platform has a rule of its own beside it, that stays. What counts is what
-  the window itself saw: another program's input does not, though the
-  platform may remember it. Win32 does this; on
-  GTK, AppKit and the WinUI preview it is not complete yet. Known gap: the
-  keys and presses inside a native menu, file dialog or task dialog of Win32
-  are not seen.
+  platform has a rule of its own beside it, that stays. What counts is what the
+  window itself saw: another program's input does not, though the platform may
+  remember it. Win32 and GTK (`linux/cues.rs`) do this; on AppKit and the WinUI
+  preview it is not complete yet. GTK's ring also goes by itself, 3 seconds
+  after the last key. Known gaps: the keys and presses inside a native menu,
+  file dialog or task dialog of Win32, and a press that closes a menu of GTK's
+  menu bar, are not seen.
 * **Focus order** is sibling (document) order: Tab moves to the next
   focusable widget in a depth-first walk of the native tree, Shift-Tab to the
   previous. On Windows only the controls of one row of a table are stops,

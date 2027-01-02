@@ -99,6 +99,15 @@ mod review_c;
 #[path = "native/review_d.rs"]
 mod review_d;
 #[cfg(target_os = "linux")]
+#[path = "../../aluminium-core/tests/common/ring_pages.rs"]
+mod ring_pages;
+#[cfg(target_os = "linux")]
+#[path = "../../aluminium-core/tests/common/ring_rule.rs"]
+mod ring_rule;
+#[cfg(target_os = "linux")]
+#[path = "native/rings.rs"]
+mod rings;
+#[cfg(target_os = "linux")]
 #[path = "../../aluminium-core/tests/common/split_toolbar.rs"]
 mod split_toolbar;
 #[cfg(target_os = "linux")]
@@ -164,6 +173,7 @@ fn main() {
                 touch::CASES,
                 assist::CASES,
                 polish::CASES,
+                rings::CASES,
             ]
             .concat(),
         );

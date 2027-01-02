@@ -1527,7 +1527,6 @@ fn a_ring_in_a_scrolled_table_has_its_cells_room() {
         let table = nth(&driver, WidgetKind::Table, 0);
         driver.scroll_table(table, 100).expect("a scroll");
         driver.pump(SETTLE);
-        let window = driver.window(MAIN).expect("the window");
         if focus {
             let mut shown: Vec<_> = driver
                 .widgets()
@@ -1541,7 +1540,7 @@ fn a_ring_in_a_scrolled_table_has_its_cells_room() {
                 .collect();
             shown.sort_by(|(a, _), (b, _)| a.y.total_cmp(&b.y));
             driver.perform(shown[1].1, NativeAction::Focus);
-            gtk4::prelude::GtkWindowExt::set_focus_visible(&window, true);
+            driver.show_focus_ring(MAIN);
         }
         driver.pump(SETTLE);
         driver
@@ -1576,7 +1575,6 @@ fn a_ring_in_a_tables_first_row_ends_at_the_header() {
         );
         driver.pump(SETTLE);
         if focus {
-            let window = driver.window(MAIN).expect("the window");
             let first = nth(&driver, WidgetKind::Table, 0);
             let mut checks: Vec<_> = driver
                 .widgets()
@@ -1591,7 +1589,7 @@ fn a_ring_in_a_tables_first_row_ends_at_the_header() {
                 .collect();
             checks.sort_by(|(a, _), (b, _)| a.y.total_cmp(&b.y));
             driver.perform(checks[0].1, NativeAction::Focus);
-            gtk4::prelude::GtkWindowExt::set_focus_visible(&window, true);
+            driver.show_focus_ring(MAIN);
         }
         driver.pump(SETTLE);
         driver

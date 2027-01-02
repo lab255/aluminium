@@ -236,6 +236,11 @@ impl GtkTestDriver {
         Ok(())
     }
 
+    /// The focus ring shows in `window`, as after a key that moved the focus.
+    pub fn show_focus_ring(&self, window: WindowId) {
+        super::cues::used(&self.shared, window);
+    }
+
     /// What the focus ring is drawn round: the widget with the focus, or
     /// the row of a focused list that has the ring.
     pub fn focus_ring(&self) -> Option<WidgetId> {
@@ -720,6 +725,11 @@ impl GtkTestDriver {
                 NativeAction::Focus => self.focus_cells(id).map(|_| ()),
                 action => Err(format!("{action:?} is not supported on cell grid {id}")),
             };
+        }
+        if let (NativeAction::Click, Some(window)) =
+            (&action, super::cues::window_of(&self.shared, &root))
+        {
+            super::cues::clicked(&self.shared, window);
         }
         match (action, native) {
             (NativeAction::Click, NativeHandles::Button(button)) => button.emit_clicked(),

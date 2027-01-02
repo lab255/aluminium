@@ -975,13 +975,24 @@ fn present_context(shared: &Rc<Shared>, pending: PendingContext) {
     let keys = gtk4::EventControllerKey::new();
     keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
     let weak_context = Rc::downgrade(&context);
+    let weak_shared = Rc::downgrade(shared);
     keys.connect_key_pressed(move |keys, keyval, keycode, state| {
         let key = super::keys::translate(keys, keyval, keycode, state);
+        if let Some(shared) = weak_shared.upgrade() {
+            let moves = key.is_some_and(|(key, _)| moves_in_menu(key));
+            super::cues::menu_key(&shared, window, Some(keyval), moves);
+        }
         match (weak_context.upgrade(), key) {
             (Some(context), Some((key, modifiers))) if context.key(key, modifiers) => {
                 glib::Propagation::Stop
             }
             _ => glib::Propagation::Proceed,
+        }
+    });
+    let weak_shared = Rc::downgrade(shared);
+    keys.connect_key_released(move |_, _, _, _| {
+        if let Some(shared) = weak_shared.upgrade() {
+            super::cues::menu_key(&shared, window, None, false);
         }
     });
     popover.add_controller(keys);
@@ -991,6 +1002,9 @@ fn present_context(shared: &Rc<Shared>, pending: PendingContext) {
     popover.connect_closed(move |popover| {
         let popover = popover.clone();
         if let Some(shared) = weak_shared.upgrade() {
+            if weak_context.upgrade().is_some_and(|c| !c.retired.get()) {
+                super::cues::menu_closed(&shared, window);
+            }
             // Before the next frame, in which GTK moves it.
             give_focus_back_soon(&shared, window);
         }
@@ -1061,6 +1075,22 @@ pub(crate) fn shown_context(shared: &Shared) -> Option<Rc<Context>> {
         .context
         .clone()
         .filter(|c| !c.ended.get())
+}
+
+/// Whether `key` walks a menu, rather than choosing from it or closing it.
+fn moves_in_menu(key: Key) -> bool {
+    matches!(
+        key,
+        Key::Tab
+            | Key::ArrowLeft
+            | Key::ArrowRight
+            | Key::ArrowUp
+            | Key::ArrowDown
+            | Key::Home
+            | Key::End
+            | Key::PageUp
+            | Key::PageDown
+    )
 }
 
 impl Context {
