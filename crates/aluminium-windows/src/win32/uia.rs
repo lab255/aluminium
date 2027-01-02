@@ -264,6 +264,9 @@ impl Dumper<'_> {
                     .or_else(|| legacy_number(element))
                 {
                     let _ = write!(out, " value={}", number(v));
+                } else if kind == WidgetKind::Surface {
+                    // A drawn bar that shows no amount has no range.
+                    let _ = write!(out, " value=indeterminate");
                 }
             }
             Some(AccessibilityRole::Checkbox | AccessibilityRole::Switch) => {
