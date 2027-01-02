@@ -154,6 +154,8 @@ impl Tree {
     }
 
     /// The `index`-th option of the radio group drawn on surface `group`.
+    /// To assistive technology the group is one element and its options are none, so
+    /// they are found by what takes a click there.
     pub fn radio_button(&self, group: WidgetId, index: usize) -> Result<WidgetId, String> {
         let within = |node: &NodeInfo| {
             let mut parent = container_of(node.parent);
@@ -166,7 +168,7 @@ impl Tree {
             false
         };
         let options = self.in_order().into_iter();
-        let mut options = options.filter(|n| n.role == AccessibilityRole::RadioButton && within(n));
+        let mut options = options.filter(|n| n.clickable && within(n));
         let option = options.nth(index).map(|n| n.id);
         option.ok_or_else(|| format!("{group} has no option {index}"))
     }

@@ -780,6 +780,27 @@ impl<D: TestDriverExt> DriverTarget<D> {
         ))
     }
 
+    /// Scroll the shadow's scroll views around `id` as far as the platform's are, so
+    /// that a press at a point of the window is on the same widget in both.
+    fn scroll_reference_with(&mut self, id: WidgetId) -> Result<(), String> {
+        let tree = self.driver_tree();
+        let mut inside = id;
+        while let Some(parent) = tree.node(inside).map(|n| n.parent) {
+            let Some(around) = crate::tree::container_of(parent) else {
+                break;
+            };
+            if let NativeParent::ScrollContent(scroll) = parent {
+                let (_, view) = ScenarioTarget::window_frame(self, scroll)?;
+                let (_, at) = ScenarioTarget::window_frame(self, inside)?;
+                let content = self.shadow.ui.widgets[&inside].frame;
+                let (x, y) = (view.x + content.x - at.x, view.y + content.y - at.y);
+                self.shadow.ui.scroll_to(scroll, x, y);
+            }
+            inside = around;
+        }
+        Ok(())
+    }
+
     /// The platform's half of [`select_in_drop_down`](Self::select_in_drop_down):
     /// press `id` with its menu's answer `path` armed, and require the menu
     /// it opens to list `items`.
@@ -1531,7 +1552,8 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
     }
 
     fn scroll_into_reach(&mut self, id: WidgetId) -> Result<(), String> {
-        self.scroll_to(id).map(drop)
+        self.scroll_to(id)?;
+        self.scroll_reference_with(id)
     }
 
     fn reference(&self, id: WidgetId) -> Option<&FakeWidget> {
@@ -1832,6 +1854,26 @@ impl TestDriverExt for HeadlessDriver {
 
     fn input(&mut self, input: &Input) -> Result<(), String> {
         self.target.input(input)
+    }
+
+    /// Scrolls the innermost scroll view at the pointer, 48 points a notch.
+    fn wheel(&mut self, window: WindowId, at: (f32, f32), notches: i32) -> Result<(), String> {
+        let tree = self.target.tree();
+        let scrolls = |n: &&crate::tree::NodeInfo| {
+            let kind = n.state.as_ref().map(|state| state.kind);
+            let place = self.target.window_frame(n.id);
+            kind == Some(WidgetKind::Scroll)
+                && place.is_ok_and(|(of, r)| {
+                    let inside = (r.x..r.x + r.width).contains(&at.0);
+                    of == window && inside && (r.y..r.y + r.height).contains(&at.1)
+                })
+        };
+        if let Some(scroll) = tree.in_order().into_iter().rfind(scrolls).map(|n| n.id) {
+            let (x, y) = self.target.ui.scroll_offset(scroll);
+            let to = y - 48.0 * notches as f32;
+            self.target.ui.scroll_to(scroll, x, to);
+        }
+        Ok(())
     }
 
     fn accessibility_dump(&self) -> Result<String, String> {
