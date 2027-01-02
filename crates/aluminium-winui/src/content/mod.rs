@@ -362,6 +362,12 @@ impl WinUiContent {
         Ok(())
     }
 
+    /// XAML wishes to see a widget: a field that has the focus or is typed in.
+    fn show_by_xaml(&self, id: WidgetId) {
+        let moved = Vec::new();
+        self.report(self.show(Wish { id, moved }));
+    }
+
     /// What Tab, which is pressed now, does in the text area with the focus.
     /// `None`: there is none, or its input method has the key.
     fn text_tab(&self, window: WindowId) -> Option<TextTabPress> {

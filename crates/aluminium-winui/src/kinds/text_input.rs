@@ -107,7 +107,22 @@ impl End {
 }
 
 pub fn make(id: WidgetId, tell: Tell) -> Result<Made<TextInput>> {
-    make_with(id, tell, None)
+    let mut made = make_with(id, tell.clone(), None)?;
+    let shown = shown_by_us(&made.kind.field, tell)?;
+    made.events.push(shown);
+    Ok(made)
+}
+
+/// A field asks to be seen when it has the focus or is typed in, and for some
+/// points around its caret too, which scrolls further than needed. So the
+/// content shows it, by the core's rule, and XAML's scroll views do nothing.
+pub(super) fn shown_by_us(field: &impl Interface, tell: Tell) -> Result<EventRevoker> {
+    (field.cast::<IUIElement>()?).BringIntoViewRequested(handler!(
+        move |args: BringIntoViewRequestedEventArgs| {
+            let _ = args.SetHandled(true);
+            tell.show();
+        }
+    ))
 }
 
 /// A `TextArea`.

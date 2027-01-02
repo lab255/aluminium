@@ -435,8 +435,9 @@ fn create(
 /// How a control tells.
 fn tongue(content: &WinUiContent, window: WindowId, id: WidgetId) -> Tell {
     let (me, shell) = (content.me.clone(), content.shell.clone());
+    let shown = me.clone();
     let event = move |event| shell.emit(event);
-    Tell::with(event, move || {
+    let tell = Tell::with(event, move || {
         let Some(content) = me.upgrade() else {
             return false;
         };
@@ -445,6 +446,11 @@ fn tongue(content: &WinUiContent, window: WindowId, id: WidgetId) -> Tell {
             None => content
                 .window(window)
                 .is_some_and(|window| window.is_usable()),
+        }
+    });
+    tell.when_to_show(move || {
+        if let Some(content) = shown.upgrade() {
+            content.show_by_xaml(id);
         }
     })
 }
