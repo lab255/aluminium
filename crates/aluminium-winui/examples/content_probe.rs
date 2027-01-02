@@ -223,6 +223,8 @@ mod probe {
             "web-place" => web_cases::place(),
             "web-keys" => web_cases::keys(),
             "web-keys-page" => web_cases::keys_page(),
+            "web-close" => web_cases::closes_app_first(),
+            "web-close-page" => web_cases::closes_page_first(),
             "web-f6" => web_cases::f6(),
             "web-f6-alone" => web_cases::f6_alone(),
             "web-f6-dialog" => web_cases::f6_dialog(),

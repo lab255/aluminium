@@ -12,6 +12,7 @@ use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
     Event, Key, MenuPresentation, Modifiers, Shortcut, WidgetId, WidgetKind, WindowId,
 };
+use aluminium_core::runtime::{on_close_requested, CloseDecision};
 use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
 
 use super::driver::Win32TestDriver;
@@ -21,7 +22,7 @@ use super::tests_drawn_menus::{classes, key_event, shown, tap, to_front, until, 
 use super::tests_web_view::{file_url, pages, runtime, Pages, WAIT};
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F10, VK_F6, VK_F8, VK_MENU, VK_RETURN, VK_SHIFT,
+    VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F10, VK_F4, VK_F6, VK_F8, VK_MENU, VK_RETURN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{MSG, WM_LBUTTONDOWN};
 
@@ -290,6 +291,49 @@ fn a_page_that_comes_first_has_the_apps_keys() {
     assert_eq!(k.driver.focused(), Some(k.page));
     k.types();
     assert!(k.driver.take_error().is_none());
+}
+
+/// Alt+F4 asks the window to close, once, whoever has the page's keys first, and
+/// whether the page cancels it or leaves it.
+#[test]
+fn alt_f4_closes_the_window_from_a_page() {
+    let _serial = serial();
+    for first in [WebKeys::AppFirst, WebKeys::PageFirst] {
+        let Some(mut k) = closing(first) else {
+            return;
+        };
+        for cancels in [true, false] {
+            if !cancels {
+                k.js("Event.prototype.preventDefault = () => {}, 'ok'");
+            }
+            for press in ["Alt+F4", "Alt+F4 again"] {
+                let got = k.press(Some(VK_MENU), VK_F4);
+                assert_eq!(got, of("", "asked"), "{first:?}, {cancels}: {press}");
+            }
+        }
+        k.types();
+        assert!(k.driver.take_error().is_none());
+    }
+}
+
+/// A window that says that it is asked to close, and stays.
+fn closing(first: WebKeys) -> Option<Keys> {
+    let log = Log::default();
+    let (l, m) = (log.clone(), log.clone());
+    Keys::start(log, move |url| {
+        let view = move || {
+            let (asked, url) = (say(&l, "asked"), url.clone());
+            on_close_requested(move || {
+                asked();
+                CloseDecision::Cancel
+            });
+            let page = WebView::new(move || url.clone()).keys(first);
+            Column::new().child(page).into()
+        };
+        let menus = move || bar(&m, MenuPresentation::Drawn);
+        let window = Window::new("Keys", view).size(480.0, 360.0);
+        App::new().menu_bar(menus).window(window)
+    })
 }
 
 /// A title of a native bar, which is a loop of Windows' own.

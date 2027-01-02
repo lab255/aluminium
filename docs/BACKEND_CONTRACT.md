@@ -2923,7 +2923,11 @@ Without it, the core shows the URL as a label.
     the focus. F10 alone reaches the menu bar of a Win32 window if the page leaves
     it unused, as the browser's own window passes it on; in a WinUI window it
     does not.
-    The system's own keys (Alt+F4) are not the app's and not meant here.
+    The system's own keys are not the app's and not meant here.
+  * Alt+F4 is never the page's on Windows, whoever has its keys first: the window
+    is asked to close, once, also if the page cancels every key. Only an enabled
+    command of the app's with that shortcut has it first, and not under
+    `PageFirst`.
 * Failures, `MaxRestarts` and `ReloadWebView` require `web_view_failures`.
   Without it the core sends neither, and `WebViewHandle::reload` returns
   `false`.
