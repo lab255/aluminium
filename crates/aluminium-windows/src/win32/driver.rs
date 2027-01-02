@@ -728,8 +728,10 @@ impl BackendTestDriver for Win32TestDriver {
             }
             (NativeAction::Step(up), K::NumberInput) => {
                 // The up-down (UDS_ARROWKEYS) handles arrow keys in its
-                // buddy EDIT and notifies UDN_DELTAPOS, as a click would.
-                post_key(hwnd, if up { VK_UP } else { VK_DOWN });
+                // buddy EDIT and notifies UDN_DELTAPOS, as a click would. Sent,
+                // as Return for Submit: through the queue, keyboard dispatch
+                // would give it to the focused widget, a drawn drop-down.
+                send_key(hwnd, if up { VK_UP } else { VK_DOWN });
             }
             (NativeAction::Select(index), K::Select) => {
                 // A pick from the list sets the selection, then notifies.
