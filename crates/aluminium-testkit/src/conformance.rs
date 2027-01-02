@@ -645,6 +645,7 @@ pub fn scenarios() -> Vec<Scenario> {
         text_input(),
         scroll(),
         form(),
+        radio_click_focus(),
         window_resize_and_close(),
         text_styles(),
         images(),
@@ -1153,6 +1154,44 @@ fn form() -> Scenario {
     .expect(Locator::nth(WidgetKind::Select, 0), Expect::Selected(2))
     .expect(Locator::nth(WidgetKind::RadioGroup, 0), Expect::Selected(1))
     .snapshot("end")
+}
+
+/// A click on an option of a drawn radio group gives the group the focus: the next
+/// arrow key chooses in it, and the control that had the focus keeps its value.
+fn radio_click_focus() -> Scenario {
+    Scenario::new("radio-click-focus", || {
+        window("Click and key", || {
+            let (volume, size) = (signal(5.0), signal(0));
+            Column::new()
+                .gap(12.0)
+                .padding(16.0)
+                .child(
+                    Slider::new(0.0, 10.0)
+                        .step(1.0)
+                        .bind(volume)
+                        .control_style(ControlStyle::Themed)
+                        .test_id("before"),
+                )
+                .child(
+                    RadioGroup::new(["Small", "Medium", "Large"])
+                        .bind(size)
+                        .control_style(ControlStyle::Themed)
+                        .test_id("group"),
+                )
+                .child(Text::dynamic(move || {
+                    format!("volume {} size {}", volume.get(), size.get())
+                }))
+                .into()
+        })
+    })
+    .focus(Locator::test_id("before"))
+    .key(Key::ArrowDown)
+    .expect_shown("volume 4 size 0")
+    .pointer_click(Locator::text("Medium"))
+    .expect_shown("volume 4 size 1")
+    .expect_focused(Locator::test_id("group"), true)
+    .key(Key::ArrowDown)
+    .expect_shown("volume 4 size 2")
 }
 
 /// `WindowResized` and `WindowCloseRequested` through the native window.
