@@ -446,8 +446,8 @@ modal`, `content/modals.rs`):
   whatever was told that it is selected; `RangeValue`, with `Value` for the words;
   `Value`, read only, for a drop-down and for a group's text. The options of a
   drawn radio group are elements of their own in a `Selection`. A value that a
-  client sets on a drawn slider reaches the core as a press on the track, or as
-  `AccessibilityAdjusted` where there is an `AccessibilityRange`. Not told: which
+  client sets reaches the core as `AccessibilityAdjusted` where there is an
+  `AccessibilityRange`, as of a drawn slider; else it is refused. Not told: which
   list a row belongs to (`SelectionContainer` is empty).
 - **A control of XAML's that is one of several** (`AccessibilitySelected`; `content_probe
   kinds-says`) has `SelectionItem` from its peer of ours, and the client hears a change.

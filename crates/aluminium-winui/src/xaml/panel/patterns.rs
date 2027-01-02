@@ -50,10 +50,8 @@ impl Peer {
             if !range.has(value) {
                 return Err(INVALID_ARGUMENT.into());
             }
-            match self.parts.get().set_value(&range, value) {
-                true => Ok(()),
-                false => Err(INVALID_OPERATION.into()),
-            }
+            self.parts.get().set_value(value);
+            Ok(())
         })
     }
 }

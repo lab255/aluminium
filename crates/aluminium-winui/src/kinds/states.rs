@@ -53,8 +53,6 @@ pub struct Limits {
     pub large: f64,
     /// An assistive client may set it.
     pub is_writable: bool,
-    /// It asks the app for the value, and is not a press on the track.
-    pub is_asked: bool,
 }
 
 impl States {
@@ -112,14 +110,14 @@ impl States {
         };
         Said {
             toggle: matches!(role, Role::Checkbox | Role::Switch).then_some(toggle),
-            range: self.limits(role).filter(|_| is_range),
+            range: self.limits().filter(|_| is_range),
             text: text.map(str::to_owned),
             selected,
             actions: self.actions,
         }
     }
 
-    fn limits(&self, role: Role) -> Option<Limits> {
+    fn limits(&self) -> Option<Limits> {
         if let Some(range) = &self.adjustable {
             return Some(Limits {
                 value: range.value,
@@ -128,7 +126,6 @@ impl States {
                 small: range.step,
                 large: (range.max - range.min) / 10.0,
                 is_writable: true,
-                is_asked: true,
             });
         }
         let (min, max) = self.range.filter(|_| !self.indeterminate)?;
@@ -138,8 +135,7 @@ impl States {
             max,
             small: (max - min) / 100.0,
             large: (max - min) / 10.0,
-            is_writable: role == Role::Slider,
-            is_asked: false,
+            is_writable: false,
         })
     }
 }
@@ -153,16 +149,6 @@ impl Limits {
     /// Whether an assistive client may ask for `value`.
     pub fn has(&self, value: f64) -> bool {
         value.is_finite() && value >= self.min && value <= self.max
-    }
-
-    /// Where on a track of `width` a press gives `value`: the middle of the
-    /// thumb goes from half its width to that before the end.
-    pub fn place(&self, value: f64, width: f32, thumb: f32) -> f32 {
-        let part = match self.max > self.min {
-            true => ((value - self.min) / (self.max - self.min)).clamp(0.0, 1.0),
-            false => 0.0,
-        };
-        thumb / 2.0 + part as f32 * (width - thumb).max(1.0)
     }
 }
 
@@ -215,31 +201,18 @@ mod tests {
         let range = said.range.unwrap();
         assert_eq!((range.value, range.is_writable), (1.0, false));
         assert_eq!(said.text, None);
-        assert!(
-            states(bar.clone())
-                .said(Role::Slider)
-                .range
-                .unwrap()
-                .is_writable
-        );
+        let told = states(bar.clone()).said(Role::Slider).range.unwrap();
+        assert!(!told.is_writable, "nobody hears of a value for it");
         let busy = states(bar.into_iter().chain([Prop::Indeterminate(true)]));
         assert_eq!(busy.said(Role::ProgressIndicator).range, None);
 
         let month = AccessibilityRange::new(3.0, 1.0, 12.0, 1.0).text("March");
         let said = states([Prop::AccessibilityRange(Some(Box::new(month)))]).said(Role::SpinButton);
         let range = said.range.unwrap();
-        assert_eq!((range.value, range.small, range.is_asked), (3.0, 1.0, true));
+        assert_eq!((range.value, range.small), (3.0, 1.0));
+        assert!(range.is_writable);
         assert_eq!(said.text.as_deref(), Some("March"));
         assert!(range.has(12.0) && !range.has(13.0) && !range.has(f64::NAN));
         assert_eq!(states([]).said(Role::Separator).range, None);
-    }
-
-    #[test]
-    fn a_value_has_a_place_on_the_track() {
-        let slider = states([Prop::Range { min: 1.0, max: 3.0 }]);
-        let range = slider.said(Role::Slider).range.unwrap();
-        assert_eq!(range.place(1.0, 200.0, 20.0), 10.0);
-        assert_eq!(range.place(2.0, 200.0, 20.0), 100.0);
-        assert_eq!(range.place(3.0, 200.0, 20.0), 190.0);
     }
 }

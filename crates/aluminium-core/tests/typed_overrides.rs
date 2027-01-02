@@ -579,6 +579,72 @@ fn a_themed_stepped_slider_keeps_its_steps() {
     }
 }
 
+/// A themed slider's value from assistive technology: a step away it goes as an
+/// arrow key does, else to the nearest, and the app hears of it once.
+#[test]
+fn assistive_technology_steps_a_themed_slider_as_a_key_does() {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let (value, enabled) = (signal(45.0), signal(true));
+    let h = heard.clone();
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("w", move || {
+        let h = h.clone();
+        Slider::new(0.0, 100.0)
+            .step(30.0)
+            .value(move || value.get())
+            .on_change(move |v| {
+                h.borrow_mut().push(v);
+                value.set(v);
+            })
+            .enabled(move || enabled.get())
+            .width(200.0)
+            .control_style(ControlStyle::Themed)
+            .test_id("slider")
+            .into()
+    })));
+    let slider = ui.find_by_test_id("slider").unwrap();
+    let told = || std::mem::take(&mut *heard.borrow_mut());
+    for (from, asked, to) in [
+        // From what the app set between two steps, as from a step.
+        (45.0, 75.0, 60.0),
+        (45.0, 15.0, 30.0),
+        (30.0, 60.0, 60.0),
+        // A little off, as a platform's own arithmetic has it.
+        (30.0, 61.5, 60.0),
+        // Both ends, and back.
+        (90.0, 120.0, 100.0),
+        (100.0, 70.0, 90.0),
+        (5.0, -25.0, 0.0),
+        (80.0, 100.0, 100.0),
+        // No step: the nearest.
+        (0.0, 74.0, 60.0),
+        (0.0, 100.0, 100.0),
+    ] {
+        value.set(from);
+        ui.adjust_accessibility(slider, asked);
+        assert_eq!(told(), [to], "{from}, asked for {asked}");
+        assert_eq!(value.get(), to);
+    }
+    value.set(30.0);
+    ui.adjust_accessibility(slider, 29.0);
+    assert!(told().is_empty(), "it is there");
+
+    // While the user holds it the value is set, and the press goes on.
+    let frame = ui.absolute_frame(slider);
+    let (x, y) = (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
+    ui.pointer_down(W, x, y, PointerButton::Primary);
+    assert_eq!(told(), [60.0]);
+    ui.adjust_accessibility(slider, 90.0);
+    assert_eq!(told(), [90.0]);
+    ui.pointer_move(W, x + 1.0, y);
+    assert_eq!(told(), [60.0], "the pointer has it still");
+    ui.pointer_up(W, x + 1.0, y, PointerButton::Primary);
+    assert!(told().is_empty());
+
+    enabled.set(false);
+    ui.adjust_accessibility(slider, 90.0);
+    assert!(told().is_empty(), "disabled");
+}
+
 /// Steps that are no numbers, and steps that do not add up exactly.
 #[test]
 fn steps_are_exact_and_a_bad_step_is_none() {

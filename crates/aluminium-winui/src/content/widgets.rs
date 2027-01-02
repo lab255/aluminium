@@ -284,7 +284,6 @@ fn create(
     let covered = content.me.clone();
     let came = content.me.clone();
     let placed = content.me.clone();
-    let pressing = content.me.clone();
     let (there, inside) = (content.me.clone(), content.me.clone());
     let keyboard = content.me.clone();
     let shell = content.shell.clone();
@@ -315,10 +314,6 @@ fn create(
         .when_placed(move |args| {
             let content = placed.upgrade()?;
             super::pointer::on_screen(&content, window, args)
-        })
-        .when_press_held(move || {
-            let content = pressing.upgrade();
-            content.is_some_and(|content| super::pointer::is_held(&content, window))
         })
         .when_pointer_free(move || !shell.has_menu())
         .when_there(move || {

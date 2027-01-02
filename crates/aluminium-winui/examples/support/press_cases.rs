@@ -374,9 +374,10 @@ pub fn stays() {
     check("the app ends well", done.is_ok(), done);
 }
 
-/// A drawn slider, and a surface beside it.
+/// Two drawn sliders, and a surface beside them. The second is set between two
+/// of its steps.
 fn slides() -> View {
-    let at = signal(2.0);
+    let (at, coarse) = (signal(2.0), signal(45.0));
     Column::new()
         .gap(20.0)
         .padding(20.0)
@@ -400,11 +401,23 @@ fn slides() -> View {
                 .width(200.0)
                 .test_id("slider"),
         )
+        .child(
+            Slider::new(0.0, 100.0)
+                .control_style(ControlStyle::Themed)
+                .step(30.0)
+                .value(move || coarse.get())
+                .on_change(move |to| {
+                    say(format!("coarse {to}"));
+                    coarse.set(to);
+                })
+                .width(200.0)
+                .test_id("coarse"),
+        )
         .into()
 }
 
-/// Another program sets a drawn slider, which hears that as a press: not while
-/// the user holds one in the window.
+/// Another program sets a drawn slider and steps it, and the app hears what it
+/// hears of a key: also while the user holds a press, which goes on.
 pub fn value() {
     let window = Window::new("Content", slides).size(420.0, 420.0);
     let done = run(App::new().window(window), WinUiBackend::new(), |d| {
@@ -418,31 +431,46 @@ pub fn value() {
                 y: (rect.top + rect.bottom) / 2,
             }
         };
-        for (what, place, begins, ends) in [
+        for (what, place, begins, to, ends) in [
             (
                 "a press beside it",
                 d.at("card", 30.0, 30.0),
                 &["card Down 30,30 Primary x1"][..],
+                8.0,
                 &["card Up 30,30 Primary x1"][..],
             ),
-            ("a press on it", middle(d), &["slider 5"][..], &[][..]),
+            ("a press on it", middle(d), &["slider 5"], 3.0, &[]),
         ] {
             std::thread::sleep(Duration::from_millis(700));
             let at = d.mark();
             press(place);
             d.told(what, at, begins);
             let at = d.mark();
-            let done = set(8.0);
-            check("no other then, and it says so", done.is_err(), done);
-            d.told("the app hears of none", at, &[]);
+            let done = set(to);
+            check("another program sets it then", done.is_ok(), done);
+            d.told("the app hears it once", at, &[&format!("slider {to}")]);
             let at = d.mark();
             desk::release();
-            d.told("and it ends", at, ends);
+            d.told("and the press ends as it would", at, ends);
         }
         let at = d.mark();
-        let done = set(8.0);
-        check("after it another program can", done.is_ok(), done);
-        d.told("and the app hears it", at, &["slider 8"]);
+        let done = set(3.0);
+        check("where it is it can be set", done.is_ok(), done);
+        d.told("and the app hears of none", at, &[]);
+
+        // SAFETY: a UI Automation client.
+        let small = unsafe { d.range("coarse").CurrentSmallChange() };
+        check("its step", small == Ok(30.0), &small);
+        let by = small.unwrap_or(f64::NAN);
+        for (way, to) in [(1.0, 60), (1.0, 90), (1.0, 100), (-1.0, 90), (-1.0, 60)] {
+            let at = d.mark();
+            // Within the limits, as a screen reader asks for it.
+            let asked = (d.value("coarse") + way * by).clamp(0.0, 100.0);
+            // SAFETY: a UI Automation client.
+            let done = unsafe { d.range("coarse").SetValue(asked) };
+            check(&format!("step to {asked}"), done.is_ok(), done);
+            d.told("the app hears", at, &[&format!("coarse {to}")]);
+        }
     });
     check("the app ends well", done.is_ok(), done);
 }

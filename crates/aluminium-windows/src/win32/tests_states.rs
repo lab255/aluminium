@@ -558,7 +558,7 @@ fn uia_range(window: windows::Win32::Foundation::HWND, name: &str) -> (f64, f64,
 
 #[test]
 fn a_themed_slider_exposes_its_range_to_ui_automation() {
-    use aluminium_core::protocol::{Mutation, Prop};
+    use aluminium_core::protocol::{AccessibilityRange, Mutation, Prop};
     let _serial = serial();
     let driver = start(themed_controls());
     let window = driver.window_hwnd(driver.windows()[0]).expect("window");
@@ -572,19 +572,12 @@ fn a_themed_slider_exposes_its_range_to_ui_automation() {
         .expect("the slider's widget");
     super::batch::apply_batch(
         &driver.session().shared.shell.shared,
-        vec![
-            Mutation::SetProp {
-                id,
-                prop: Prop::Range {
-                    min: 5.0,
-                    max: 50.0,
-                },
-            },
-            Mutation::SetProp {
-                id,
-                prop: Prop::Value(20.0),
-            },
-        ],
+        vec![Mutation::SetProp {
+            id,
+            prop: Prop::AccessibilityRange(Some(Box::new(AccessibilityRange::new(
+                20.0, 5.0, 50.0, 5.0,
+            )))),
+        }],
     )
     .expect("apply");
     let (min, max, value, _) = uia_range(window, "Volume");
