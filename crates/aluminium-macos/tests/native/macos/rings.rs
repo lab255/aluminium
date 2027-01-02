@@ -1,8 +1,8 @@
 //! When a surface has AppKit's focus ring (`appkit/cues.rs`): the cases every
 //! backend has (`aluminium-core/tests/common/ring_rule.rs`), and what a list
 //! does by itself. Captures of a view have the ring up to macOS 26, and not on
-//! macOS 27, where it is on the screen alone. So these go by `focusRingType`,
-//! and one looks at the pixels too where it can ([`seen`]).
+//! macOS 27, where it is on the screen alone. So these go by the ring's
+//! mask, and two look at the pixels too where it can ([`seen`]).
 
 use aluminium_core::components::shell::{Sidebar, SidebarItem, SidebarSection};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, PointerPress, WindowCapture};
@@ -48,6 +48,7 @@ pub const TESTS: &[(&str, fn())] = &[
         "rings::a_list_has_one_while_no_row_is_selected",
         none_selected,
     ),
+    ("rings::a_key_used_where_the_focus_was_without_one", late),
     (
         "rings::a_sidebars_goes_by_the_section_in_use",
         sections_of_a_sidebar,
@@ -66,7 +67,9 @@ impl Rings for MacosTestDriver {
     }
     fn ring(&self) -> Option<WidgetId> {
         let id = self.focus()?;
-        (self.view(id)?.focusRingType() != NSFocusRingType::None).then_some(id)
+        let view = self.view(id)?;
+        let has = view.focusRingType() != NSFocusRingType::None;
+        (has && view.focusRingMaskBounds().size.width > 0.0).then_some(id)
     }
     fn in_window(&self, id: WidgetId) -> Rect {
         let view = self.view(id).expect("a widget");
@@ -234,6 +237,45 @@ fn none_selected() {
             [seen() && rows == 0; 4],
             "{what}: after an arrow, to look at"
         );
+    }
+}
+
+/// A surface has the focus without a ring, and a key is used there then: the
+/// focus stays, and the ring comes.
+fn late() {
+    let window = || {
+        let surface = Surface::new().height(40.0).focusable(true);
+        let surface = surface
+            .focus_ring(FocusRingVisibility::Shown)
+            .on_key_press(|key, _| key == Key::Enter);
+        Column::new()
+            .grow()
+            .padding(20.0)
+            .gap(12.0)
+            .align(Align::Stretch)
+            .child(TextInput::new())
+            .child(surface.a11y_label("Keyed"))
+            .into()
+    };
+    let mut d = start(App::new().window(Window::new("Late", window).size(300.0, 200.0)));
+    let keyed = named(&d, "Keyed");
+    d.run_for(DRAWN);
+    let without = d.capture(MAIN).expect("a capture");
+    for round in 0..2 {
+        click_in(&mut d, keyed, (100.0, 20.0));
+        d.perform(keyed, NativeAction::Focus);
+        d.run_for(DRAWN);
+        assert_eq!((d.focus(), d.ring()), (Some(keyed), None), "{round}");
+        let view = d.view(keyed).expect("its view");
+        // One that changes while it has the focus brings no ring.
+        assert_eq!(view.focusRingType(), NSFocusRingType::Default, "{round}");
+        let clicked = d.capture(MAIN).expect("a capture");
+        d.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(d.ring(), Some(keyed), "{round}: a key it uses");
+        d.run_for(DRAWN);
+        let used = d.capture(MAIN).expect("a capture");
+        let sides = [&clicked, &used].map(|c| edges_that_differ(&d, keyed, c, &without));
+        assert_eq!(sides, [[false; 4], [seen(); 4]], "{round}: to look at");
     }
 }
 
