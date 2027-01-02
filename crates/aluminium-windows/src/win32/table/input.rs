@@ -15,8 +15,9 @@ use aluminium_core::protocol::{ActivationTargets, Event, Key, Modifiers, RowRef,
 use aluminium_core::rows::KeyOutcome;
 use aluminium_core::theme::ControlState;
 
-use super::super::fingers::{Kept, Ways};
+use super::super::fingers::Kept;
 use super::super::modals::Began;
+use super::super::pan::Ways;
 use super::super::util::{signed_x, signed_y, wheel_delta};
 use super::{
     invalidate, invalidate_header, layout, place_hosts, read, step_now, table_of, with, Table,

@@ -2049,7 +2049,7 @@ fn menu_message(
                 let l = &levels[level];
                 (level, l.view().max_scroll > 0)
             };
-            let by = super::fingers::in_popup(msg, lparam, || more)?;
+            let by = super::pan::in_popup(msg, lparam, || more)?;
             scroll_pixels(shared, level, by);
             Some(LRESULT(0))
         }

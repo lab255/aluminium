@@ -54,6 +54,7 @@ const FLOOR: &[&str] = &[
     "modals",
     "outside_text",
     "palette",
+    "pan",
     "placeholder",
     "state",
     "text",

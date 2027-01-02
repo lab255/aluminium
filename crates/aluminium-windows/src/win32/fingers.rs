@@ -12,31 +12,18 @@
 //!   so does a text area for a pull sideways, which selects;
 //! * what does not pull gets the finger as the mouse, as before.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{WidgetId, WidgetKind};
 
+use super::pan::{ask, step, Ways};
 use super::table::input::{self as table, Scroll};
 use super::util::key;
 use super::Win32Content;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINTS};
-use windows::Win32::UI::Input::Touch::{
-    CloseGestureInfoHandle, GetGestureInfo, SetGestureConfig, GESTURECONFIG, GESTUREINFO,
-    GESTURENOTIFYSTRUCT, GID_PAN, HGESTUREINFO,
-};
-use windows::Win32::UI::WindowsAndMessaging::{GetParent, WM_GESTURE, WM_GESTURENOTIFY};
-
-// The `windows` crate has none of these (`winuser.h`): what a window wants of a pull,
-const GC_PAN: u32 = 0x1;
-const GC_PAN_WITH_SINGLE_FINGER_VERTICALLY: u32 = 0x2;
-const GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY: u32 = 0x4;
-const GC_PAN_WITH_GUTTER: u32 = 0x8;
-const GC_PAN_WITH_INERTIA: u32 = 0x10;
-// and where in it a message is.
-const GF_BEGIN: u32 = 0x1;
-const GF_END: u32 = 0x4;
+use windows::Win32::UI::Input::Touch::GESTURENOTIFYSTRUCT;
+use windows::Win32::UI::WindowsAndMessaging::GetParent;
 
 /// What a finger pulls.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -45,13 +32,6 @@ pub(super) enum Pulled {
     Scroll(WidgetId),
     /// A text area, which goes by whole lines: the pixels since the last one.
     Lines(WidgetId, i32),
-}
-
-/// In which directions something has more than it shows.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(super) struct Ways {
-    pub(super) down: bool,
-    pub(super) along: bool,
 }
 
 /// The finger is on what pulls by itself.
@@ -145,38 +125,6 @@ pub(super) fn lands(shared: &Rc<Win32Content>, lparam: LPARAM) {
     ask(target, ways);
 }
 
-/// Ask for the pulls in `ways` that a finger on window `target` makes. In the others it
-/// goes on as the mouse.
-fn ask(target: HWND, ways: Ways) {
-    let any = ways != Ways::default();
-    let all = [
-        (any, GC_PAN),
-        (any, GC_PAN_WITH_INERTIA),
-        (ways.down && ways.along, GC_PAN_WITH_GUTTER),
-        (ways.down, GC_PAN_WITH_SINGLE_FINGER_VERTICALLY),
-        (ways.along, GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY),
-    ];
-    let of = |want: bool| {
-        let chosen = all.iter().filter(|(wanted, _)| *wanted == want);
-        chosen.fold(0, |flags, (_, flag)| flags | flag)
-    };
-    let config = GESTURECONFIG {
-        dwID: GID_PAN,
-        dwWant: of(true),
-        dwBlock: of(false),
-    };
-    // SAFETY: a live window of this thread, and one setting. Without it the finger goes
-    // on as the mouse.
-    let _ = unsafe {
-        SetGestureConfig(
-            target,
-            0,
-            &[config],
-            std::mem::size_of::<GESTURECONFIG>() as u32,
-        )
-    };
-}
-
 /// `WM_GESTURE`: the finger pulls, or its swing goes on. `None`: it is not ours.
 pub(super) fn pulls(shared: &Rc<Win32Content>, lparam: LPARAM) -> Option<LRESULT> {
     let pull = shared.pull.get()?;
@@ -186,66 +134,6 @@ pub(super) fn pulls(shared: &Rc<Win32Content>, lparam: LPARAM) -> Option<LRESULT
     let along = if pull.ways.along { by.0 } else { 0 };
     go(shared, pull.of, down, along);
     Some(LRESULT(0))
-}
-
-/// How far what a finger pulls goes with the message of `lparam`, pixels along and down,
-/// and where the finger is now; nowhere once the pull is over. It was at `last`. `None`:
-/// it is no pull.
-fn step(last: POINTS, lparam: LPARAM) -> Option<(Option<POINTS>, (i32, i32))> {
-    let handle = HGESTUREINFO(lparam.0 as *mut _);
-    let mut told = GESTUREINFO {
-        cbSize: std::mem::size_of::<GESTUREINFO>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: the message's own handle, and a sized place to write to.
-    unsafe { GetGestureInfo(handle, &mut told) }.ok()?;
-    if told.dwID != GID_PAN.0 {
-        return None;
-    }
-    // SAFETY: what is used here is closed here.
-    let _ = unsafe { CloseGestureInfoHandle(handle) };
-    let at = told.ptsLocation;
-    let by = (
-        i32::from(last.x) - i32::from(at.x),
-        i32::from(last.y) - i32::from(at.y),
-    );
-    // The first one is at the place that it is a pull from.
-    let by = if told.dwFlags & GF_BEGIN == 0 {
-        by
-    } else {
-        (0, 0)
-    };
-    Some(((told.dwFlags & GF_END == 0).then_some(at), by))
-}
-
-thread_local! {
-    /// Where the finger that pulls in a popup was last, pixels.
-    static IN_POPUP: Cell<Option<POINTS>> = const { Cell::new(None) };
-}
-
-/// The same for a popup that scrolls up and down by itself (an open menu, a drawn
-/// alert), which has `more` than it shows: the pixels it goes down with this message.
-/// `None`: the message goes on to Windows.
-pub(super) fn in_popup(msg: u32, lparam: LPARAM, more: impl FnOnce() -> bool) -> Option<i32> {
-    match msg {
-        WM_GESTURENOTIFY => {
-            // SAFETY: what the message points at, for its length.
-            let told = unsafe { (lparam.0 as *const GESTURENOTIFYSTRUCT).as_ref() }?;
-            let ways = Ways {
-                down: more(),
-                along: false,
-            };
-            IN_POPUP.set(ways.down.then_some(told.ptsLocation));
-            ask(told.hwndTarget, ways);
-            None
-        }
-        WM_GESTURE => {
-            let (now, (_, down)) = step(IN_POPUP.get()?, lparam)?;
-            IN_POPUP.set(now);
-            Some(down)
-        }
-        _ => None,
-    }
 }
 
 /// What was pulled goes `down` and `along` by so many pixels, if it is there and in
