@@ -19,7 +19,7 @@ use crate::bindings::*;
 use crate::xaml::Result;
 
 /// What the pointer finds though nothing is there to see.
-const CLEAR: Color = Color {
+pub(super) const CLEAR: Color = Color {
     a: 0,
     r: 0,
     g: 0,

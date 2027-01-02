@@ -77,9 +77,9 @@ fn view(wide: [f32; 3]) -> View {
     around(table)
 }
 
-static ASK: AtomicBool = AtomicBool::new(false);
+pub(super) static ASK: AtomicBool = AtomicBool::new(false);
 
-fn ask_when_told(ask: impl Fn() + 'static) {
+pub(super) fn ask_when_told(ask: impl Fn() + 'static) {
     interval(5, move || {
         if ASK.swap(false, Ordering::SeqCst) {
             ask();
@@ -94,7 +94,7 @@ fn app(wide: [f32; 3], width: f32) -> App {
 }
 
 fn with_winui(app: App, drive: fn(&Driver)) {
-    let done = run(app, WinUiBackend::new().with_tables(), drive);
+    let done = run(app, WinUiBackend::new(), drive);
     check("the app ends well", done.is_ok(), done);
 }
 
@@ -139,8 +139,9 @@ impl Driver {
 
     /// How far the text `name` begins from the table's edge, in points.
     fn text_at(&self, name: &str) -> f64 {
-        let at = self.text_rect(name).map_or(i32::MIN, |r| r.left);
-        f64::from(at - self.rect("top").left) / self.scale()
+        let all = self.texts_of_table();
+        let text = all.iter().find(|text| text.text == name);
+        text.map_or(f64::MIN, |text| text.left)
     }
 }
 
@@ -373,7 +374,14 @@ pub fn sideways() {
             let by = || begin.0 - d.text_at("Size");
             check(what, wait(|| good(by())), by());
             d.settle();
-            let (head, cell) = (by(), begin.1 - d.text_at("7 kB"));
+            // It slides to its place: only what was read while it stood is compared.
+            let (mut head, mut cell) = (by(), f64::NAN);
+            wait(|| {
+                let before = head;
+                cell = begin.1 - d.text_at("7 kB");
+                head = by();
+                head == before
+            });
             check(
                 "the header with the rows",
                 (head - cell).abs() < 1.1,
@@ -451,7 +459,7 @@ pub fn looks() {
         *NAME.lock().unwrap() = name;
         let window = Window::new("Content", || view(WIDE)).size(420.0, 300.0);
         let app = App::new().window(window.appearance(look)).theme(theme);
-        let backend = WinUiBackend::new().with_tables().keep_runtime();
+        let backend = WinUiBackend::new().keep_runtime();
         let done = run(app, backend, |d| {
             let name = *NAME.lock().unwrap();
             let shot = |what: &str| {

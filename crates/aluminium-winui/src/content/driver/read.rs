@@ -166,11 +166,11 @@ impl WinUiTestDriver {
         Ok((window, (frame.x + x, frame.y + y)))
     }
 
-    /// How far down each scroll view in `window` is.
+    /// How far down each scroll view and each table in `window` is.
     pub(super) fn scrolled(&self, window: WindowId) -> Vec<(WidgetId, f32)> {
         let all = self.content.widgets_in(window).into_iter();
         let mut all: Vec<_> = all
-            .filter(|(_, widget)| widget.kind == WidgetKind::Scroll)
+            .filter(|(_, widget)| matches!(widget.kind, WidgetKind::Scroll | WidgetKind::Table))
             .map(|(id, widget)| (id, widget.scrolled()))
             .collect();
         all.sort_by_key(|(id, _)| *id);
