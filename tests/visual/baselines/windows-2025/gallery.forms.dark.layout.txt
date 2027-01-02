@@ -52,7 +52,7 @@ window 1 "Forms" 960x640
     Label #364 "Name" [40,118 0x0] hidden
     Label #365 "Name" [40,140 38x19]
     Surface #366 [324,134 275x32]
-      TextInput #367 "Ada Lovelace" [8,1 259x29]
+      TextInput #367 "Ada Lovelace" [8,0 259x32]
     Divider #368 [24,184 0x0] hidden
     Surface #369 [24,188 591x68]
     Label #370 "Text size" [24,91 0x0] hidden
@@ -88,7 +88,7 @@ window 1 "Forms" 960x640
     Label #400 "Email *" [40,461 0x0] hidden
     Label #401 "Email *" [40,483 44x19]
     Surface #402 [324,477 275x32]
-      TextInput #403 "" [8,1 259x29]
+      TextInput #403 "" [8,0 259x32]
     Shape #404 [40,461 0x0] hidden
     Label #405 "" [40,461 0x0] hidden
     Shape #406 [24,434 0x0] hidden
@@ -101,21 +101,21 @@ window 1 "Forms" 960x640
     Label #413 "Name" [99,604 0x0] hidden
     Label #414 "Name" [99,604 0x0] hidden
     Surface #415 [99,604 243x32]
-      TextInput #416 "Ada" [8,1 227x29]
+      TextInput #416 "Ada" [8,0 227x32]
     Divider #417 [24,636 0x0] hidden
     Surface #418 [24,604 0x0] hidden
     Label #419 "Email" [24,651 34x19]
     Label #420 "Email" [99,644 0x0] hidden
     Label #421 "Email" [99,644 0x0] hidden
     Surface #422 [99,644 243x32]
-      TextInput #423 "ada@example.com" [8,1 227x29]
+      TextInput #423 "ada@example.com" [8,0 227x32]
     Divider #424 [24,676 0x0] hidden
     Surface #425 [24,604 0x0] hidden
     Label #426 "Website" [24,691 50x19]
     Label #427 "Website" [99,684 0x0] hidden
     Label #428 "Website" [99,684 0x0] hidden
     Surface #429 [99,684 243x32]
-      TextInput #430 "https://example.com" [8,1 227x29]
+      TextInput #430 "https://example.com" [8,0 227x32]
     Divider #431 [24,716 0x0] hidden
     Surface #432 [24,604 0x0] hidden
     Label #433 "Newsletter" [24,726 67x19]
@@ -132,11 +132,11 @@ window 1 "Forms" 960x640
     Label #444 "Name" [372,604 243x19]
     Label #445 "Name" [372,631 0x0] hidden
     Surface #446 [372,631 243x32]
-      TextInput #447 "Ada" [8,1 227x29]
+      TextInput #447 "Ada" [8,0 227x32]
     Divider #448 [372,663 0x0] hidden
     Surface #449 [372,604 0x0] hidden
     Label #450 "Email" [372,604 0x0] hidden
     Label #451 "Email" [372,671 243x19]
     Label #452 "Email" [372,698 0x0] hidden
     Surface #453 [372,698 243x32]
-      TextInput #454 "ada@example.com" [8,1 227x29]
+      TextInput #454 "ada@example.com" [8,0 227x32]

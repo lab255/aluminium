@@ -1,28 +1,49 @@
 platform accent #0078D4
 window 1 "Contacts" 640x440
   Scroll #1 [0,0 640x440]
-    Surface #2 [24,24 302x32] focused
-      TextInput #3 "" [8,1 286x29]
-    Surface #4 [24,64 302x352]
-      Scroll #5 [0,0 302x352]
-        Surface #6 [2,2 298x40]
-          Label #7 "John Doe" [12,11 274x19]
+    Surface #2 [24,24 282x32]
+      TextInput #3 "" [8,0 266x32]
+    Surface #4 [24,64 282x352] focused
+      Scroll #5 [0,0 282x352]
+        Surface #6 [2,2 278x40]
+          Label #7 "John Doe" [12,11 254x19]
           Surface #8 [3,12 3x16]
-        Surface #9 [2,42 298x40]
-          Label #10 "Emil Hans" [12,11 274x19]
+        Surface #9 [2,42 278x40]
+          Label #10 "Emil Hans" [12,11 254x19]
           Surface #11 [3,12 3x16]
-        Surface #12 [2,82 298x40]
-          Label #13 "Erika Mustermann" [12,11 274x19]
+        Surface #12 [2,82 278x40]
+          Label #13 "Erika Mustermann" [12,11 254x19]
           Surface #14 [3,12 3x16]
-        Surface #15 [2,122 298x40]
-          Label #16 "Max Mustermann" [12,11 274x19]
+        Surface #15 [2,122 278x40]
+          Label #16 "Max Mustermann" [12,11 254x19]
           Surface #17 [3,12 3x16]
-        Surface #18 [2,162 298x40]
-          Label #19 "Roman Tisch" [12,11 274x19]
+        Surface #18 [2,162 278x40]
+          Label #19 "Roman Tisch" [12,11 254x19]
           Surface #20 [3,12 3x16]
       Label #21 "No Results" [0,0 0x0] hidden
       Label #22 "No surname starts with that." [0,0 0x0] hidden
-    Label #23 "No Contact Selected" [386,173 200x27]
-    Label #24 "Select a contact to edit it." [408,208 156x19]
-    Surface #25 [434,235 105x32]
-      Label #26 "New Contact" [12,7 81x19]
+    Label #27 "Name" [336,24 42x19]
+    Surface #28 [336,24 0x0] hidden
+    Surface #29 [336,49 280x68]
+    Label #30 "First name" [336,24 0x0] hidden
+    Label #31 "First name" [352,51 0x0] hidden
+    Label #32 "First name" [352,73 66x19]
+    Surface #33 [480,67 120x32]
+      TextInput #34 "John" [8,0 104x32]
+    Divider #35 [336,117 0x0] hidden
+    Surface #36 [336,121 280x82]
+    Label #37 "Surname" [336,24 0x0] hidden
+    Label #38 "Surname" [352,121 0x0] hidden
+    Label #39 "Surname" [352,143 56x19]
+    Surface #40 [480,137 120x32]
+      TextInput #41 "Doe" [8,0 104x32]
+    Label #42 "Used to sort and filter the list." [352,171 248x16]
+    Label #43 "Used to sort and filter the list." [336,24 0x0] hidden
+    Surface #44 [336,384 75x32]
+      Label #45 "Delete…" [12,7 51x19]
+    Surface #46 [427,384 53x32]
+      Label #47 "New" [12,7 29x19]
+    Surface #48 [488,384 54x32] disabled
+      Label #49 "Save" [12,7 30x19]
+    Surface #50 [550,384 66x32] disabled
+      Label #51 "Create" [12,7 42x19]

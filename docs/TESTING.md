@@ -996,7 +996,8 @@ The native goldens (`tests/visual/baselines/macos-26/`, `ubuntu-26.04/`,
 `native` job on macOS and Linux: a scene whose layout or pixels differ, a
 scene with no golden, and a golden of no scene fail it. Windows is compared
 and reported but does not fail until its captures have been stable for a
-wave. A change that is meant:
+wave. A field's place in a layout is its box, also where the platform's editor in it
+is smaller, as on Windows. A change that is meant:
 
 1. Push. The native jobs fail on the differences and upload their reports
    as `visual-<image>` (baseline, capture and difference mask per scene,
