@@ -7,9 +7,8 @@
 //!
 //! The mask alone is not enough: these tests passed by the type while the ring
 //! stayed on the screen after a click, as AppKit keeps one that it has drawn
-//! round the focused view. Only a picture of the screen shows that
-//! (`screencapture -l<window number>`, of the test's own window). Whoever
-//! changes how a ring comes or goes takes one, of both.
+//! round the focused view. So two more look at the screen ([`screen`]), in CI
+//! only. Whoever changes how a ring comes or goes runs those.
 
 use aluminium_core::components::shell::{Sidebar, SidebarItem, SidebarSection};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, PointerPress};
@@ -17,7 +16,8 @@ use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Rect, WidgetId, WidgetKind};
 use aluminium_macos::MacosTestDriver;
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSFocusRingType};
+use objc2_app_kit::{NSApplication, NSBitmapImageRep, NSFocusRingType};
+use objc2_foundation::NSData;
 use std::time::Duration;
 
 use super::common::{driver, make_key};
@@ -56,6 +56,12 @@ pub const TESTS: &[(&str, fn())] = &[
         none_selected,
     ),
     ("rings::a_key_used_where_the_focus_was_without_one", late),
+    ("rings::a_late_one_comes_to_the_screen", || {
+        on_the_screen(late_ring)
+    }),
+    ("rings::a_click_takes_it_from_the_screen", || {
+        on_the_screen(clicked_ring)
+    }),
     (
         "rings::a_sidebars_goes_by_the_section_in_use",
         sections_of_a_sidebar,
@@ -253,6 +259,143 @@ fn late() {
         d.key(Key::Enter, Modifiers::NONE);
         assert_eq!(d.ring(), Some(keyed), "{round}: a key it uses");
     }
+}
+
+/// The tests that look at the screen run with this variable only, which the
+/// workflow sets. Without it macOS may ask whoever is at the machine to let
+/// the program record the screen.
+const SCREEN_VAR: &str = "ALUMINIUM_TEST_SCREEN";
+
+fn on_the_screen(test: fn(MacosTestDriver)) {
+    if std::env::var(SCREEN_VAR).as_deref() != Ok("1") {
+        println!("left out: it takes a picture of the screen ({SCREEN_VAR}=1)");
+        return;
+    }
+    let window = || {
+        let keyed = Surface::new().height(40.0).focusable(true);
+        let keyed = keyed
+            .focus_ring(FocusRingVisibility::Shown)
+            .on_key_press(|key, _| key == Key::Enter);
+        let list = List::new(
+            || (0..4u32).collect::<Vec<_>>(),
+            |i: &u32| *i,
+            |i: &u32| ListRow::new(format!("Row {i}")),
+        );
+        // No row is selected: the list has a ring.
+        let list = list.label("Rows").selection(signal(Some(99u32)));
+        Column::new()
+            .grow()
+            .padding(20.0)
+            .gap(12.0)
+            .align(Align::Stretch)
+            .child(TextInput::new())
+            .child(list)
+            .child(keyed.a11y_label("Keyed"))
+            .into()
+    };
+    let window = Window::new("Screen", window).size(300.0, 340.0);
+    test(start(App::new().window(window)));
+}
+
+/// A key is used where the focus already was without a ring: it comes.
+fn late_ring(mut d: MacosTestDriver) {
+    let keyed = named(&d, "Keyed");
+    let without = screen(&mut d);
+    click_in(&mut d, keyed, (100.0, 20.0));
+    d.perform(keyed, NativeAction::Focus);
+    assert_round(&mut d, keyed, &without, false, "focused after a click");
+    d.key(Key::Enter, Modifiers::NONE);
+    assert_round(&mut d, keyed, &without, true, "a key it uses");
+}
+
+/// Tab brings a list's ring, and a click takes it away.
+fn clicked_ring(mut d: MacosTestDriver) {
+    let list = named(&d, "Rows");
+    let field = d.widget_ids().into_iter().find(|id| {
+        d.snapshot(*id)
+            .is_some_and(|s| s.kind == WidgetKind::TextInput)
+    });
+    d.perform(field.expect("the field"), NativeAction::Focus);
+    let without = screen(&mut d);
+    d.key(Key::Tab, Modifiers::NONE);
+    assert_eq!(d.focus(), Some(list), "Tab");
+    assert_round(&mut d, list, &without, true, "Tab");
+    let below = d.in_window(list).height - 10.0;
+    click_in(&mut d, list, (100.0, below));
+    assert_round(&mut d, list, &without, false, "a click");
+}
+
+/// What of the window's content is on the screen, by the pixel.
+struct Picture {
+    width: usize,
+    rgb: Vec<[u8; 3]>,
+}
+
+/// The test's own window, by its number, once AppKit has brought a ring in or
+/// taken it away.
+fn screen(d: &mut MacosTestDriver) -> Picture {
+    d.run_for(Duration::from_millis(400));
+    let window = d.window(MAIN).expect("the window");
+    let to = std::env::temp_dir().join(format!("aluminium-ring-{}.png", std::process::id()));
+    let number = format!("-l{}", window.windowNumber());
+    let taken = std::process::Command::new("screencapture")
+        .args(["-x", "-o", &number])
+        .arg(&to)
+        .status();
+    let bytes = std::fs::read(&to);
+    let _ = std::fs::remove_file(&to);
+    let bytes = bytes.unwrap_or_else(|_| panic!("no picture of the window: {taken:?}"));
+    let image = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(&bytes));
+    let image = image.expect("a picture");
+    let (width, height) = (image.pixelsWide() as usize, image.pixelsHigh() as usize);
+    let (each, line) = (
+        image.samplesPerPixel() as usize,
+        image.bytesPerRow() as usize,
+    );
+    let size = window.contentView().expect("content").bounds().size;
+    let scale = window.backingScaleFactor();
+    let content = (size.height * scale) as usize;
+    assert_eq!(width, (size.width * scale) as usize, "the picture's width");
+    assert!(height >= content && each >= 3 && image.bitsPerSample() == 8);
+    // The title bar is above the content.
+    let mut rgb = Vec::with_capacity(width * content);
+    for y in height - content..height {
+        for x in 0..width {
+            // SAFETY: inside the picture, by its own numbers.
+            let at = |i: usize| unsafe { *image.bitmapData().add(y * line + x * each + i) };
+            rgb.push([at(0), at(1), at(2)]);
+        }
+    }
+    Picture { width, rgb }
+}
+
+/// Whether there is a ring round `id` on the screen, at the middle of each of
+/// its edges: where it is not as in `without`.
+#[track_caller]
+fn assert_round(d: &mut MacosTestDriver, id: WidgetId, without: &Picture, ring: bool, what: &str) {
+    let now = screen(d);
+    let window = d.window(MAIN).expect("the window");
+    let scale = window.backingScaleFactor() as f32;
+    let differs = |x: f32, y: f32| {
+        let at = (y * scale) as usize * now.width + (x * scale) as usize;
+        let (a, b) = (now.rgb[at], without.rgb[at]);
+        a.iter().zip(b).any(|(a, b)| a.abs_diff(b) > 24)
+    };
+    let r = d.in_window(id);
+    let (x, y) = (r.x + r.width / 2.0, r.y + r.height / 2.0);
+    let (right, bottom) = (r.x + r.width, r.y + r.height);
+    let near = [0.5f32, 1.0, 1.5, 2.0, 2.5];
+    let edges = [
+        ("left", near.iter().any(|o| differs(r.x - o, y))),
+        ("top", near.iter().any(|o| differs(x, r.y - o))),
+        ("right", near.iter().any(|o| differs(right + o, y))),
+        ("bottom", near.iter().any(|o| differs(x, bottom + o))),
+    ];
+    let wrong: Vec<_> = edges.iter().filter(|(_, is)| *is != ring).collect();
+    assert!(
+        wrong.is_empty(),
+        "{what}: a ring on the screen is {ring}, but not so at {wrong:?}"
+    );
 }
 
 /// The section with the focus says it: with the selected row where it is in
