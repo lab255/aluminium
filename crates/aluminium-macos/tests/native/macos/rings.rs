@@ -1,17 +1,18 @@
 //! When a surface has AppKit's focus ring (`appkit/cues.rs`): the cases every
 //! backend has (`aluminium-core/tests/common/ring_rule.rs`), and what a list
-//! does by itself. No capture of a view has the ring, so these go by
-//! `focusRingType`.
+//! does by itself. Captures of a view have the ring up to macOS 26, and not on
+//! macOS 27, where it is on the screen alone. So these go by `focusRingType`,
+//! and one looks at the pixels too where it can ([`seen`]).
 
 use aluminium_core::components::shell::{Sidebar, SidebarItem, SidebarSection};
-use aluminium_core::inspect::{BackendTestDriver, NativeAction, PointerPress};
+use aluminium_core::inspect::{BackendTestDriver, NativeAction, PointerPress, WindowCapture};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Rect, WidgetId, WidgetKind};
 use aluminium_macos::MacosTestDriver;
 use objc2_app_kit::NSFocusRingType;
 use std::time::Duration;
 
-use super::common::{driver, make_key};
+use super::common::{driver, macos_major, make_key};
 use super::ring_rule::{app, check, check_arrows, check_said, saying_app, Over, Rings, MAIN};
 
 pub const TESTS: &[(&str, fn())] = &[
@@ -155,20 +156,72 @@ fn none_selected() {
         });
         let field = field.expect("the field");
         let list = named(&d, "Rows");
+        let mut without = None;
         for _ in 0..2 {
             d.perform(field, NativeAction::Focus);
             d.key(Key::Tab, Modifiers::NONE);
             assert!(d.focus().is_some_and(|id| id != field), "{what}: Tab");
             assert!(d.ring().is_some(), "{what}: after Tab");
+            d.run_for(DRAWN);
+            let tabbed = d.capture(MAIN).expect("a capture");
             // Below the rows.
             click_in(&mut d, list, (100.0, 180.0));
             assert_eq!(d.ring(), None, "{what}: after a click");
+            d.run_for(DRAWN);
+            let clicked = d.capture(MAIN).expect("a capture");
+            let sides = edges_that_differ(&d, list, &tabbed, &clicked);
+            assert_eq!(sides, [seen(); 4], "{what}: the ring, to look at");
+            without = Some(clicked);
         }
         d.key(Key::Tab, Modifiers::SHIFT);
         d.key(Key::Tab, Modifiers::NONE);
         d.key(Key::ArrowDown, Modifiers::NONE);
         assert_eq!(d.ring().is_some(), rows == 0, "{what}: after an arrow");
+        d.run_for(DRAWN);
+        let arrow = d.capture(MAIN).expect("a capture");
+        let sides = edges_that_differ(&d, list, &arrow, &without.expect("one"));
+        assert_eq!(
+            sides,
+            [seen() && rows == 0; 4],
+            "{what}: after an arrow, to look at"
+        );
     }
+}
+
+/// How long AppKit may take to bring a ring in or to take it away.
+const DRAWN: Duration = Duration::from_millis(400);
+
+/// Whether a capture of a view has the ring that AppKit draws round it.
+fn seen() -> bool {
+    macos_major() < 27
+}
+
+/// Where two captures differ just outside widget `id`, at the middle of its
+/// left, top, right and bottom edge.
+fn edges_that_differ(
+    d: &MacosTestDriver,
+    id: WidgetId,
+    a: &WindowCapture,
+    b: &WindowCapture,
+) -> [bool; 4] {
+    assert_eq!((a.width, a.height), (b.width, b.height));
+    let window = d.window(MAIN).expect("the window");
+    let scale = window.backingScaleFactor() as f32;
+    let differ = |x: f32, y: f32| {
+        let at = (y * scale) as usize * a.width as usize + (x * scale) as usize;
+        let (a, b) = (&a.rgba[at * 4..][..3], &b.rgba[at * 4..][..3]);
+        a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 24)
+    };
+    let r = d.in_window(id);
+    let (x, y) = (r.x + r.width / 2.0, r.y + r.height / 2.0);
+    let (right, bottom) = (r.x + r.width, r.y + r.height);
+    let out = [0.5f32, 1.0, 1.5, 2.0, 2.5];
+    [
+        out.iter().any(|o| differ(r.x - o, y)),
+        out.iter().any(|o| differ(x, r.y - o)),
+        out.iter().any(|o| differ(right + o, y)),
+        out.iter().any(|o| differ(x, bottom + o)),
+    ]
 }
 
 /// The section with the focus says it: with the selected row where it is in
