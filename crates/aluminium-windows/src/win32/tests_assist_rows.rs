@@ -194,6 +194,17 @@ fn a_cell_has_the_title_of_its_column() {
     let found = unsafe { client.ElementFromPoint(middle) }.unwrap();
     assert_eq!(name(&found), "CPU");
 
+    // Each can have the keyboard.
+    let has =
+        |of: &IUIAutomationElement| unsafe { of.CurrentHasKeyboardFocus() }.unwrap().as_bool();
+    let can = |of: &IUIAutomationElement| {
+        unsafe { of.CurrentIsKeyboardFocusable() }
+            .unwrap()
+            .as_bool()
+    };
+    assert!(heads.iter().all(can) && !can(&header));
+    assert!(!heads.iter().any(has));
+
     // One that sorts is pressed, and the other has no press.
     let press = |of: &IUIAutomationElement| unsafe {
         of.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
@@ -205,16 +216,7 @@ fn a_cell_has_the_title_of_its_column() {
     let sorts = |event: &Event| matches!(event, Event::SortRequested { id: on, .. } if *on == id);
     assert_eq!(driver.take_events().iter().filter(|e| sorts(e)).count(), 1);
 
-    // Each can have the keyboard, and then it is what has it.
-    let has =
-        |of: &IUIAutomationElement| unsafe { of.CurrentHasKeyboardFocus() }.unwrap().as_bool();
-    let can = |of: &IUIAutomationElement| {
-        unsafe { of.CurrentIsKeyboardFocusable() }
-            .unwrap()
-            .as_bool()
-    };
-    assert!(heads.iter().all(can) && !can(&header));
-    assert!(!heads.iter().any(has));
+    // Then it is what has it.
     unsafe { heads[1].SetFocus() }.expect("it is taken");
     driver.pump(SETTLE);
     assert_eq!(driver.focused(), Some(id));
