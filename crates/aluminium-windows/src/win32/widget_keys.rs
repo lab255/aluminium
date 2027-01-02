@@ -56,41 +56,26 @@ pub(super) fn key_target(
     collect_key_targets(shared, &st, NativeParent::Window(window), &mut buttons);
     // While a modal surface is shown, only what is in reach counts.
     if let Some(reach) = reach(&st, window) {
-        for found in [
-            &mut buttons.buttons,
-            &mut buttons.equivalents,
-            &mut buttons.surfaces,
-        ] {
+        for found in [&mut buttons.buttons, &mut buttons.equivalents] {
             found.retain(|b| reach.has(&st, b.id));
         }
     }
     if step == KeyStep::Equivalent {
         return Ok(equivalent_button(&buttons.equivalents, key, modifiers));
     }
-    // Role surfaces (a popover's scrim) come before any button, the
-    // topmost (last in document order) first.
-    let by_role: Vec<KeyButton> = buttons
-        .surfaces
-        .iter()
-        .rev()
-        .chain(&buttons.buttons)
-        .copied()
-        .collect();
-    Ok(role_button(&by_role, key, modifiers))
+    Ok(role_button(&buttons.buttons, key, modifiers))
 }
 
 /// What keyboard dispatch can click in a window, in document order.
 #[derive(Default)]
 struct KeyTargets {
-    /// Visible, enabled push buttons.
+    /// Visible, enabled push buttons, and clickable surfaces with a `Default`
+    /// or `Cancel` role (`surface_button_roles`). A disabled one never takes
+    /// Return or Escape (coordinator ruling, wave 4).
     buttons: Vec<KeyButton>,
     /// The push buttons and clickable surfaces with a key equivalent
     /// (`surface_key_equivalents`), in document order: step 3.
     equivalents: Vec<KeyButton>,
-    /// Visible, enabled clickable surfaces with a `Default` or `Cancel`
-    /// role (`surface_button_roles`). A disabled one never takes Return or
-    /// Escape (coordinator ruling, wave 4).
-    surfaces: Vec<KeyButton>,
 }
 
 /// The visible, enabled push buttons and role surfaces under `parent`, in
@@ -129,6 +114,7 @@ fn collect_among(
                         id,
                         equivalent: w.key_equivalent,
                         role: w.button_role,
+                        unseen: false,
                     };
                     out.buttons.push(button);
                     if button.equivalent.is_some() {
@@ -149,13 +135,15 @@ fn collect_among(
                         id,
                         equivalent: w.key_equivalent,
                         role: w.button_role,
+                        unseen: w.a11y.hidden,
                     });
                 }
                 if w.clickable && w.button_role != ButtonRole::Normal && w.a11y.themed.enabled {
-                    out.surfaces.push(KeyButton {
+                    out.buttons.push(KeyButton {
                         id,
                         equivalent: None,
                         role: w.button_role,
+                        unseen: w.a11y.hidden,
                     });
                 }
                 collect_key_targets(shared, st, NativeParent::SurfaceContent(id), out)

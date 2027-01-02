@@ -242,17 +242,15 @@ fn escape_from_a_text_field_in_a_popover_dismisses_it_once_and_nothing_else() {
 fn return_clicks_an_enabled_default_role_surface_before_the_default_button() {
     let (surface, button) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
     let (s, b) = (surface.clone(), button.clone());
+    // The last of them: it never has Return.
+    let later = Rc::new(Cell::new(0));
+    let l = later.clone();
     let show = signal(true);
     let app = App::new().window(
         Window::new("Roles", move || {
-            let (s, b) = (s.clone(), b.clone());
+            let (s, b, l) = (s.clone(), b.clone(), l.clone());
             Column::new()
                 .padding(20.0)
-                .child(
-                    Button::new("OK")
-                        .role(ButtonRole::Default)
-                        .on_click(move || b.set(b.get() + 1)),
-                )
                 .child(Button::new("Hide").on_click(move || show.set(false)))
                 .child(
                     Surface::new()
@@ -260,6 +258,18 @@ fn return_clicks_an_enabled_default_role_surface_before_the_default_button() {
                         .height(30.0)
                         .hidden(move || !show.get())
                         .on_click(move || s.set(s.get() + 1))
+                        .button_role(ButtonRole::Default),
+                )
+                .child(
+                    Button::new("OK")
+                        .role(ButtonRole::Default)
+                        .on_click(move || b.set(b.get() + 1)),
+                )
+                .child(
+                    Surface::new()
+                        .width(70.0)
+                        .height(30.0)
+                        .on_click(move || l.set(l.get() + 1))
                         .button_role(ButtonRole::Default),
                 )
                 .into()
@@ -316,6 +326,7 @@ fn return_clicks_an_enabled_default_role_surface_before_the_default_button() {
         (1, 2),
         "a disabled surface is skipped"
     );
+    assert_eq!(later.get(), 0, "the last one");
 }
 
 fn an_open_popover_follows_its_anchor_when_the_window_resizes() {

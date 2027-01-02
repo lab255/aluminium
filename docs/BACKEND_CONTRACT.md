@@ -695,9 +695,12 @@ consumes it ends dispatch. "Plain" means no modifiers.
    With `surface_button_roles`, a clickable Surface may carry
    `ButtonRole::Default` or `ButtonRole::Cancel` too; it counts only while
    visible and enabled (`Enabled(false)` takes it out, as for a button).
-   Such surfaces come first, topmost (last in document order) first, then
-   buttons in document order. The core gives a popover's scrim the Cancel
-   role, so Escape dismisses the popover from any control in it, once, and
+   Of several with the role the **first in document order** has the key,
+   drawn on a surface or native alike, as of several `Default` buttons of an
+   alert. Before all of them comes a surface that is no button to a user:
+   one with the role and `AccessibilityHidden(true)`, the topmost (last in
+   document order) of several first. The core gives a popover's scrim that
+   and the Cancel role, so Escape dismisses the popover from any control in it, once, and
    does not also reach the window's Cancel button. Themed buttons
    (`Theme::aluminium`, `ControlStyle::Themed`) are surfaces that carry
    their button's role (`Surface::button_role`), so a themed default

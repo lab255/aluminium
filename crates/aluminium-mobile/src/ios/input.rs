@@ -19,6 +19,8 @@ pub(super) struct Input {
     pub modal: bool,
     pub shortcut: Option<Shortcut>,
     pub role: Option<ButtonRole>,
+    /// `Prop::AccessibilityHidden`: no button to a user (a popover's scrim).
+    pub unseen: bool,
     /// `Prop::TextTabKey` of a text area.
     pub tab_key: TextTabKey,
 }
@@ -804,7 +806,7 @@ impl Shared {
                 let e = &widgets[&id.0];
                 !e.input.disabled && (e.kind == WidgetKind::Button || e.input.clickable)
             };
-            let mut buttons = order.iter().filter(eligible);
+            let buttons = order.iter().filter(eligible);
             buttons
                 .clone()
                 .find(|id| widgets[&id.0].input.shortcut == Some(shortcut))
@@ -815,11 +817,12 @@ impl Shared {
                         _ => return None,
                     };
                     let matches = |id: &&WidgetId| widgets[&id.0].input.role == Some(role);
-                    buttons
+                    let mut with_role = buttons.filter(matches);
+                    with_role
                         .clone()
                         .rev()
-                        .find(|id| widgets[&id.0].kind == WidgetKind::Surface && matches(id))
-                        .or_else(|| buttons.find(matches))
+                        .find(|id| widgets[&id.0].input.unseen)
+                        .or_else(|| with_role.next())
                 })
                 .copied()
         };
