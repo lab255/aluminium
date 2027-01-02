@@ -560,18 +560,19 @@ so the two can be compared.
   dialog or a popover. A toolbar's items follow the same rule. Where the
   platform has a rule of its own beside it, that stays. What counts is what the
   window itself saw: another program's input does not, though the platform may
-  remember it. Win32 and GTK (`linux/cues.rs`) do this; on AppKit and the WinUI
-  preview it is not complete yet. GTK's ring also goes by itself, 3 seconds
-  after the last key. Known gaps: the keys and presses inside a native menu,
-  file dialog or task dialog of Win32, and a press that closes a menu of GTK's
-  menu bar, are not seen.
+  remember it. Win32, the WinUI preview (`content/ring.rs`; its controls go by
+  WinUI's own rule) and GTK (`linux/cues.rs`) do this; on AppKit it is not
+  complete yet. GTK's ring also goes by itself, 3 seconds after the last key.
+  Known gaps: the keys and presses inside a native menu, file dialog or task
+  dialog of Win32, and a press that closes a menu of GTK's menu bar, are not
+  seen.
 * **Whether a surface has a ring at all** is the app's to say, with
   `Prop::FocusRing` (`FocusRingVisibility::or_platform` has the rule): `Hidden`
   gives it none, `Shown` one also where the platform would have none, and both
   say nothing of when a ring shows. Of a list it goes for the ring of the row
   that shows the focus too. It may change while the surface has the focus, and
-  the ring follows with that batch. Win32 and GTK do this; AppKit and the WinUI
-  preview do not yet. On iPad it has no effect: no ring is drawn there. A
+  the ring follows with that batch. Win32, the WinUI preview and GTK do this;
+  AppKit does not yet. On iPad it has no effect: no ring is drawn there. A
   native table has the platform's.
 * **Focus order** is sibling (document) order: Tab moves to the next
   focusable widget in a depth-first walk of the native tree, Shift-Tab to the
