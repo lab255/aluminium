@@ -25,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 /// How long a window is up before a finger comes.
-const OPEN: Duration = Duration::from_secs(1);
+pub(super) const OPEN: Duration = Duration::from_secs(1);
 
 /// The window in front, where there is room on the screen for every pull: a touch beyond
 /// its edge is refused. And up for a while: Windows does not always ask a window that has

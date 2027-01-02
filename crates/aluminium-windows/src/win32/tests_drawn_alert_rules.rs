@@ -442,6 +442,7 @@ fn in_a_short_window_the_buttons_show_and_the_rest_scrolls() {
 
     // A finger, which presses nothing.
     let from = super::tests_touch::middle(parts[1]);
+    driver.run_for(super::tests_touch::OPEN);
     super::tests_touch::pull(&mut driver, from, (0, -60));
     let (pulled, _) = parts_of(&shared, popup).unwrap();
     assert!(pulled.title.y < layout.title.y, "a finger scrolls it");

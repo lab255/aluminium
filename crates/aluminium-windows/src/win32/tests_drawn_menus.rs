@@ -1200,6 +1200,7 @@ fn a_finger_scrolls_a_menu_taller_than_the_screen() {
     open_menu(&mut driver);
     let (x, y) = centre(shown(&driver)[0].area);
     let at = windows::Win32::Foundation::POINT { x, y };
+    driver.run_for(super::tests_touch::OPEN);
     super::tests_touch::pull(&mut driver, at, (0, -120));
     let menu = shown(&driver).first().cloned().expect("it is still open");
     assert!(menu.scroll >= 60, "{menu:?}");
