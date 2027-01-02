@@ -45,6 +45,7 @@ use windows_core::{implement_decl, IInspectable, Interface, Ref, Weak, HRESULT, 
 
 use super::compose::{composed, Base, WithBase};
 use super::local::{later, on_thread, OneThread};
+use super::others::for_others;
 use super::panel::{known_peer, tell_selected, INVALID_OPERATION};
 use super::Result;
 use crate::bindings::*;
@@ -441,27 +442,14 @@ thread_local! {
 /// XAML makes a peer of ours the parent of all that it says is in it. Those that none
 /// stands in for get the control's own one instead: now, if anything may go next.
 ///
-/// One that XAML refuses keeps the parent it has, and the app goes on. Tests fail by
-/// [`refused_parents`].
+/// One that XAML refuses keeps the parent it has.
 pub(crate) fn settle_parents() {
     for (own, inside) in SAID.take() {
         for peer in inside {
             let peer = peer.cast::<IAutomationPeer>();
-            if let Err(why) = peer.and_then(|peer| peer.SetParent(&own)) {
-                if REFUSED.fetch_add(1, Ordering::SeqCst) == 0 {
-                    eprintln!("aluminium-winui: the parent of a peer is not set: {why}");
-                }
-            }
+            for_others(peer.and_then(|peer| peer.SetParent(&own)));
         }
     }
-}
-
-/// How many parents [`settle_parents`] could not set.
-static REFUSED: AtomicUsize = AtomicUsize::new(0);
-
-#[doc(hidden)]
-pub fn refused_parents() -> usize {
-    REFUSED.load(Ordering::SeqCst)
 }
 
 /// A peer of ours, derived from the one that `make` makes.
@@ -898,18 +886,17 @@ impl ISelectionItemProvider_Impl for Chosen_Impl {
 
 /// The widget of `control` is the chosen one now, or no more: tell assistive
 /// technology, if it has asked for the control.
-pub(crate) fn tell_chosen(control: &UIElement, on: bool) -> Result<()> {
+pub(crate) fn tell_chosen(control: &UIElement, on: bool) {
     let Some(own) = known_peer(control) else {
-        return Ok(());
+        return;
     };
-    let ours = own.cast::<IAutomationPeer>()?.EventsSource().unwrap_or(own);
-    let item = ours
-        .cast::<IAutomationPeerOverrides>()?
-        .GetPatternCore(PatternInterface::SelectionItem);
-    match item {
-        Ok(_) => tell_selected(&ours, on),
-        // It is none: a control without a peer of ours.
-        Err(_) => Ok(()),
+    let ours = own.cast::<IAutomationPeer>();
+    let ours = ours.and_then(|own| own.EventsSource()).unwrap_or(own);
+    let item = ours.cast::<IAutomationPeerOverrides>();
+    let item = item.and_then(|ours| ours.GetPatternCore(PatternInterface::SelectionItem));
+    // Without one it is a control that has no peer of ours.
+    if item.is_ok() {
+        tell_selected(&ours, on);
     }
 }
 

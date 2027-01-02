@@ -400,6 +400,7 @@ pub(super) fn body_message(
     let id = table_of(shared, hwnd)?;
     match msg {
         WM_ERASEBKGND => Some(LRESULT(1)),
+        WM_GETOBJECT => super::uia::get_object(shared, hwnd, wparam, lparam),
         WM_PAINT | WM_PRINTCLIENT => {
             let started = std::time::Instant::now();
             let r = paint_with(hwnd, msg, wparam, |hdc| {

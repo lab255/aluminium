@@ -210,8 +210,9 @@ typed in and show seconds, WinUI's cannot and do not. Colour pickers are drawn t
 WinUI's own is not used yet. A `SplitView` has its panes and the line
 between them, which the user cannot drag.
 
-**What it has not got yet.** A table has no widget of its own: the core makes it of
-others, as on every backend without one.
+A `Table`, and a `List` that builds only its visible rows, are drawn by Aluminium from
+WinUI's parts and with its list colours. With another theme, `ControlStyle::Themed` or
+table colours of your own they have those.
 
 **What is different, and stays so for now:**
 
@@ -228,6 +229,8 @@ others, as on every backend without one.
 - While a menu of the window is open, WinUI's own controls still light up under the
   pointer, and the wheel still scrolls a web page. It turns nothing else then. A press
   closes the menu and does what it does without one, as with the controls of Win32.
+- A finger that starts on a control in a table's cell does not scroll the table, as with
+  the table of Win32. Screen readers are not told which way a column is sorted.
 - A calendar takes 300 x 352 points and never less: a smaller width that your app asks
   for has no effect. Where there is less room, it is cut at the right and at the bottom.
 - A calendar shows the years 1 to 9999, in the Gregorian calendar.
