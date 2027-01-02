@@ -35,9 +35,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetClientRect, GetMessageTime, GetSystemMetrics, GetWindowRect, LoadCursorW,
-    SetCursor, WindowFromPoint, DLGC_WANTARROWS, DLGC_WANTCHARS, GA_ROOT, HTCLIENT, IDC_ARROW,
-    IDC_SIZEWE, SM_CXDOUBLECLK, SM_CYDOUBLECLK, WM_CAPTURECHANGED, WM_CONTEXTMENU, WM_ERASEBKGND,
+    GetClientRect, GetMessageTime, GetSystemMetrics, GetWindowRect, LoadCursorW, SetCursor,
+    WindowFromPoint, DLGC_WANTARROWS, DLGC_WANTCHARS, HTCLIENT, IDC_ARROW, IDC_SIZEWE,
+    SM_CXDOUBLECLK, SM_CYDOUBLECLK, WM_CAPTURECHANGED, WM_CONTEXTMENU, WM_ERASEBKGND,
     WM_GETDLGCODE, WM_GETOBJECT, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_PAINT, WM_PRINTCLIENT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE,
     WM_UPDATEUISTATE,
@@ -100,11 +100,6 @@ fn client_size(hwnd: HWND) -> (i32, i32) {
         let _ = GetClientRect(hwnd, &mut r);
     }
     (r.right, r.bottom)
-}
-
-fn root_of(hwnd: HWND) -> HWND {
-    // SAFETY: plain query.
-    unsafe { GetAncestor(hwnd, GA_ROOT) }
 }
 
 fn track_leave(hwnd: HWND) {
@@ -189,12 +184,10 @@ pub(super) fn table_message(
         WM_GETDLGCODE => Some(LRESULT((DLGC_WANTARROWS | DLGC_WANTCHARS) as isize)),
         WM_SETFOCUS | WM_KILLFOCUS => {
             let focused = msg == WM_SETFOCUS;
-            // It comes back to the header only with the window.
-            let to = HWND(wparam.0 as *mut std::ffi::c_void);
-            let leaves = !focused && !to.is_invalid() && root_of(to) == root_of(hwnd);
             let _ = with(shared, id, |t| {
                 t.focused = focused;
-                if leaves {
+                // Only the user's Tab brings it to the header, also when it comes back.
+                if !focused {
                     t.on_title = None;
                 }
                 // A focus that came by the keyboard shows its ring.
