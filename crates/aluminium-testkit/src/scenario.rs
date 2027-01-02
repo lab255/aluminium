@@ -26,7 +26,9 @@
 //! run(&scenario, &mut target).unwrap();
 //! ```
 
+use crate::a11y::{A11yNode, AttrValue};
 use crate::tree::{frame, NodeInfo, Tree};
+use aluminium_core::headless::FakeWidget;
 use aluminium_core::inspect::{
     CellsSnapshot, FrameTime, NativeAction, PresentedFrame, TableRowSnapshot,
     TableSelectionSnapshot, WidgetSnapshot,
@@ -50,7 +52,11 @@ pub enum Locator {
     Text(String),
     /// The earliest-created input whose placeholder equals this.
     Placeholder(String),
-    /// The `index`-th widget of `kind`, counting in document order from 0.
+    /// The `index`-th widget of `kind`, counting in document order from 0. A
+    /// control that is drawn on a surface counts as the kind it is drawn as
+    /// (its accessibility role), as it does to a user; a drawn button, which
+    /// has a title to be found by, counts as the surface. A surface that is
+    /// only there to be looked at (a drawn field's box) is not counted.
     Nth(WidgetKind, usize),
     /// A widget id. Ids are allocated deterministically, so the same app
     /// has the same ids on every target.
@@ -98,7 +104,7 @@ impl Locator {
             Locator::Placeholder(text) => nodes.iter().find(|n| n.placeholder == *text),
             Locator::Nth(kind, index) => nodes
                 .iter()
-                .filter(|n| state(n).is_some_and(|s| s.kind == *kind))
+                .filter(|n| n.shown_kind() == Some(*kind))
                 .nth(*index),
             Locator::Id(id) => nodes.iter().find(|n| n.id == *id),
             // A test id names one thing on screen: a hidden copy (a
@@ -131,8 +137,10 @@ impl Locator {
     /// is a click on that surface: the locator may name the surface or its
     /// label. A choice in a themed drop-down goes to its surface likewise,
     /// and each target performs it as a press followed by choosing the item
-    /// from the menu that opens. Any other action, and a toggle on a native checkbox or
-    /// switch, goes to [`Locator::resolve`]'s widget unchanged.
+    /// from the menu that opens; one in a themed radio group is a click on that
+    /// option. The focus goes to the control, if the locator names its title.
+    /// Any other action, and a toggle on a native checkbox or switch, goes to
+    /// [`Locator::resolve`]'s widget unchanged.
     pub fn resolve_action(
         &self,
         tree: &Tree,
@@ -159,7 +167,17 @@ impl Locator {
             }
             // A themed drop-down is found by its label too; the target
             // turns the choice into a press and a menu item.
-            NativeAction::Select(_) => Ok((self.resolve_click(tree)?, action.clone())),
+            NativeAction::Select(index) => {
+                let id = self.resolve_click(tree)?;
+                if tree.drawn(id) == Some(WidgetKind::RadioGroup) {
+                    let option = tree.radio_button(id, *index)?;
+                    return Ok((option, NativeAction::Click));
+                }
+                Ok((id, action.clone()))
+            }
+            // The title of a drawn control cannot have the focus: it is the
+            // control's.
+            NativeAction::Focus => Ok((self.resolve_click(tree)?, NativeAction::Focus)),
             other => Ok((self.resolve(tree)?, other.clone())),
         }
     }
@@ -187,6 +205,25 @@ impl Locator {
             node = crate::tree::container_of(n.parent).and_then(|p| tree.node(p));
         }
         Ok(hit)
+    }
+
+    /// The widget whose state a user means by what this locator names: a
+    /// drawn control by the title in it ([`resolve_click`](Self::resolve_click)),
+    /// whose state is the control's, not the title's. Its text, its place and
+    /// whether it shows are its own.
+    fn resolve_state(&self, tree: &Tree, expect: &Expect) -> Result<WidgetId, String> {
+        match expect {
+            Expect::Text(_) | Expect::Frame(_) | Expect::Hidden(_) => self.resolve(tree),
+            _ => self.resolve_click(tree),
+        }
+    }
+
+    /// [`resolve_state`](Self::resolve_state) for a property that is read back.
+    fn resolve_field(&self, tree: &Tree, field: Field) -> Result<WidgetId, String> {
+        match field {
+            Field::Tooltip | Field::ControlSize | Field::ButtonStyle => self.resolve_click(tree),
+            _ => self.resolve(tree),
+        }
     }
 
     /// The widget a secondary click on what this locator names asks for a
@@ -2070,6 +2107,29 @@ pub trait ScenarioTarget {
         Err(crate::native::hooks::missing_readback_named("table_room"))
     }
 
+    /// What assistive technology is told of widget `id`, a control that is
+    /// drawn on a surface ([`Tree::drawn`]), as the platform tells it. `None`,
+    /// the default: this target cannot say, and the control's own state does.
+    fn element(&self, id: WidgetId) -> Result<Option<A11yNode>, String> {
+        let _ = id;
+        Ok(None)
+    }
+
+    /// Bring widget `id` to where a pointer reaches it, as a user does who has
+    /// to scroll for it. The default has nothing to do: its pointer reaches
+    /// what is scrolled out of view too.
+    fn scroll_into_reach(&mut self, id: WidgetId) -> Result<(), String> {
+        let _ = id;
+        Ok(())
+    }
+
+    /// Widget `id` as the reference has it, for what a scenario names by its
+    /// place in the app's own list or range. The default has none.
+    fn reference(&self, id: WidgetId) -> Option<&FakeWidget> {
+        let _ = id;
+        None
+    }
+
     /// Who has Return on the platform whose rules apply: the one of the
     /// metrics that the target's core runs on. The default is that of the
     /// core's own metrics.
@@ -2500,6 +2560,196 @@ fn choose_in_picker<T: ScenarioTarget + ?Sized>(
     }
 }
 
+/// What the last press on a drawn slider was for.
+struct Pressed {
+    value: f64,
+    /// What one point along the slider is worth: a press is at a whole one.
+    point: f64,
+}
+
+impl Pressed {
+    /// Whether `have` is what a press for `want` gives.
+    fn allows(pressed: &Option<Pressed>, want: f64, have: f64) -> bool {
+        let point = pressed.as_ref().filter(|p| p.value == want);
+        (have - want).abs() <= point.map_or(1e-9, |p| p.point)
+    }
+}
+
+/// Perform `action` on what `locator` names. On a control that is drawn on a
+/// surface, in a way that a user has with it: a slider is pressed where the
+/// value is, and goes a step by its arrow keys.
+///
+/// `pressed` is what such a press was to set, and how near it a whole point of
+/// the slider comes.
+fn operate<T: ScenarioTarget + ?Sized>(
+    target: &mut T,
+    locator: &Locator,
+    action: &NativeAction,
+    pressed: &mut Option<Pressed>,
+) -> Result<(), String> {
+    use NativeAction as A;
+    if matches!(action, A::SetDate(_) | A::SetColor { .. }) {
+        return choose_in_picker(target, locator, action);
+    }
+    let tree = target.tree();
+    let (id, action) = locator.resolve_action(&tree, action)?;
+    match (tree.drawn(id), &action) {
+        (Some(WidgetKind::Slider), A::SetValue(value)) => {
+            target.scroll_into_reach(id)?;
+            let (window, x, y, point) = on_slider(target, &tree, id, *value)?;
+            *pressed = Some(Pressed {
+                value: *value,
+                point,
+            });
+            let press = PointerPress::new(aluminium_core::PointerButton::Primary);
+            for input in [
+                Input::PointerDown {
+                    window,
+                    x,
+                    y,
+                    press,
+                },
+                Input::PointerUp {
+                    window,
+                    x,
+                    y,
+                    press,
+                },
+            ] {
+                target.input(&input)?;
+            }
+            Ok(())
+        }
+        (Some(WidgetKind::Slider), A::Step(up)) => {
+            let window = tree.window_of(id);
+            let window = window.ok_or_else(|| format!("{id} is in no window"))?;
+            target.perform(id, &A::Focus)?;
+            target.input(&Input::Key {
+                window,
+                key: if *up { Key::ArrowRight } else { Key::ArrowLeft },
+                modifiers: Modifiers::NONE,
+            })
+        }
+        _ => target.perform(id, &action),
+    }
+}
+
+/// The point of drawn slider `id` that stands for `value`: where its thumb's
+/// centre is then, which a press brings there; and what one point along it is
+/// worth.
+fn on_slider<T: ScenarioTarget + ?Sized>(
+    target: &T,
+    tree: &Tree,
+    id: WidgetId,
+    value: f64,
+) -> Result<(WindowId, f32, f32, f64), String> {
+    let range = target.reference(id).map(|w| (w.min, w.max));
+    let (min, max) = range
+        .filter(|(min, max)| min < max)
+        .ok_or_else(|| format!("{id} has no range"))?;
+    // The rail before the thumb, the thumb, the rail after it.
+    let parts = tree.in_order().into_iter();
+    let mut parts = parts.filter(|n| n.parent == aluminium_core::NativeParent::SurfaceContent(id));
+    let thumb = parts.nth(1).ok_or_else(|| format!("{id} has no thumb"))?.id;
+    let (window, all) = target.window_frame(id)?;
+    let (_, thumb) = target.window_frame(thumb)?;
+    let share = ((value - min) / (max - min)).clamp(0.0, 1.0) as f32;
+    let way = all.width - thumb.width;
+    let x = all.x + thumb.width / 2.0 + share * way;
+    let point = (max - min) / f64::from(way.max(1.0));
+    Ok((window, x.round(), (all.y + all.height / 2.0).round(), point))
+}
+
+/// Check `expect` against what `locator` names. What a control that is drawn
+/// on a surface says, is checked or has chosen is asked of the platform as
+/// assistive technology asks it ([`ScenarioTarget::element`]).
+fn check_state<T: ScenarioTarget + ?Sized>(
+    target: &T,
+    locator: &Locator,
+    expect: &Expect,
+    pressed: &Option<Pressed>,
+) -> Result<(), String> {
+    let tree = target.tree();
+    let id = locator.resolve_state(&tree, expect)?;
+    let Some(kind) = tree.drawn(id) else {
+        return expect.check_in(&tree, id);
+    };
+    let own = matches!(
+        expect,
+        Expect::Frame(_) | Expect::Hidden(_) | Expect::Focused(_)
+    );
+    let said = matches!(expect, Expect::Text(_));
+    if own || (said && !matches!(kind, WidgetKind::Button | WidgetKind::Checkbox)) {
+        return expect.check_in(&tree, id);
+    }
+    if matches!(expect, Expect::Enabled(_)) {
+        expect.check_in(&tree, id)?;
+    }
+    let Some(element) = drawn_element(target, &tree, id)? else {
+        return expect.check_in(&tree, id);
+    };
+    let flag = |name: &str| element.flags.iter().any(|flag| flag == name);
+    let attr = |name: &str| element.attrs.get(name);
+    let ok = match expect {
+        Expect::Text(want) => element.name.as_ref() == Some(want),
+        Expect::Checked(want) => flag("checked") == *want,
+        Expect::Enabled(want) => flag("disabled") != *want,
+        Expect::Value(want) => {
+            let have = element.number();
+            have.is_some_and(|have| Pressed::allows(pressed, *want, have))
+        }
+        Expect::Selected(want) => {
+            let items = target.reference(id).map(|w| &w.items);
+            let title = items.and_then(|items| items.get(*want));
+            let title = title.ok_or_else(|| format!("{id} has no choice {want}"))?;
+            attr("selected") == Some(&AttrValue::Text(title.clone()))
+        }
+        Expect::Frame(_) | Expect::Hidden(_) | Expect::Focused(_) => true,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("expected {expect:?}, found {element:?}"))
+    }
+}
+
+/// What the platform tells assistive technology of drawn control `id`, which
+/// has to be the control it is drawn as. `None`: this target cannot say.
+fn drawn_element<T: ScenarioTarget + ?Sized>(
+    target: &T,
+    tree: &Tree,
+    id: WidgetId,
+) -> Result<Option<A11yNode>, String> {
+    let Some(element) = target.element(id)? else {
+        return Ok(None);
+    };
+    match tree.node(id) {
+        Some(node) if !element.is(node.role) => Err(format!(
+            "expected {id} to be a {} to assistive technology, found {element:?}",
+            node.role.name()
+        )),
+        _ => Ok(Some(element)),
+    }
+}
+
+/// `field` of what `locator` names. Whether a drawn progress bar is
+/// indeterminate is asked as [`check_state`] asks.
+fn read_state_field<T: ScenarioTarget + ?Sized>(
+    target: &T,
+    locator: &Locator,
+    field: Field,
+) -> Result<Option<String>, String> {
+    let tree = target.tree();
+    let id = locator.resolve_field(&tree, field)?;
+    if (field, tree.drawn(id)) == (Field::Indeterminate, Some(WidgetKind::ProgressBar)) {
+        if let Some(element) = drawn_element(target, &tree, id)? {
+            let now = AttrValue::Bare("indeterminate".to_string());
+            return Ok(Some((element.attrs.get("value") == Some(&now)).to_string()));
+        }
+    }
+    target.read_field(id, field)
+}
+
 /// The composed toolbar's search field with placeholder `placeholder` in
 /// `window`: a `TextInput` widget, which a backend that does not declare
 /// `toolbars` shows in place of a native search item.
@@ -2525,6 +2775,7 @@ fn composed_search(tree: &Tree, window: WindowId, placeholder: &str) -> Option<W
 #[allow(clippy::result_large_err)]
 pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Report, ScenarioError> {
     let mut report = Report::default();
+    let mut pressed = None;
     target
         .preflight(&scenario.steps)
         .map_err(|message| ScenarioError {
@@ -2551,17 +2802,7 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             Step::Act {
                 target: locator,
                 action,
-            } => match action {
-                NativeAction::SetDate(_) | NativeAction::SetColor { .. } => {
-                    choose_in_picker(target, locator, action)
-                }
-                _ => {
-                    let tree = target.tree();
-                    locator
-                        .resolve_action(&tree, action)
-                        .and_then(|(id, action)| target.perform(id, &action))
-                }
-            },
+            } => operate(target, locator, action, &mut pressed),
             Step::ClickAwaitingWebFailures {
                 target: locator,
                 web,
@@ -2589,12 +2830,7 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             Step::Expect {
                 target: locator,
                 expect,
-            } => {
-                let tree = target.tree();
-                locator
-                    .resolve(&tree)
-                    .and_then(|id| expect.check_in(&tree, id))
-            }
+            } => check_state(target, locator, expect, &pressed),
             Step::Key {
                 window,
                 key,
@@ -2791,7 +3027,7 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 target: locator,
                 shown,
             } => (|| {
-                let id = locator.resolve(&target.tree())?;
+                let id = locator.resolve_click(&target.tree())?;
                 let have = target.scrolled_into_view(id)?;
                 if have == *shown {
                     Ok(())
@@ -2967,16 +3203,13 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 target: locator,
                 field,
                 value,
-            } => locator
-                .resolve(&target.tree())
-                .and_then(|id| target.read_field(id, *field))
-                .and_then(|have| {
-                    if have == *value {
-                        Ok(())
-                    } else {
-                        Err(format!("expected {field} {value:?}, found {have:?}"))
-                    }
-                }),
+            } => read_state_field(target, locator, *field).and_then(|have| {
+                if have == *value {
+                    Ok(())
+                } else {
+                    Err(format!("expected {field} {value:?}, found {have:?}"))
+                }
+            }),
             Step::A11y { name } => target.a11y().map(|dump| {
                 report.a11y.push((name.clone(), dump));
             }),

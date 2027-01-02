@@ -3409,15 +3409,26 @@ fn popover_escape_from_a_text_field_dismisses_it_once_and_nothing_else() {
 fn popover_return_clicks_an_enabled_default_role_surface_before_the_default_button() {
     let (surface, button) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
     let (s, b) = (surface.clone(), button.clone());
+    // The last of them: it never has Return.
+    let later = Rc::new(Cell::new(0));
+    let l = later.clone();
     let show = Rc::new(RefCell::new(None::<Signal<bool>>));
     let sh = show.clone();
     let app = App::new().window(
         Window::new("Roles", move || {
-            let (s, b) = (s.clone(), b.clone());
+            let (s, b, l) = (s.clone(), b.clone(), l.clone());
             let shown = signal(true);
             *sh.borrow_mut() = Some(shown);
             Column::new()
                 .padding(20.0)
+                .child(
+                    Surface::new()
+                        .width(80.0)
+                        .height(30.0)
+                        .hidden(move || !shown.get())
+                        .on_click(move || s.set(s.get() + 1))
+                        .button_role(ButtonRole::Default),
+                )
                 .child(
                     Button::new("OK")
                         .role(ButtonRole::Default)
@@ -3425,10 +3436,9 @@ fn popover_return_clicks_an_enabled_default_role_surface_before_the_default_butt
                 )
                 .child(
                     Surface::new()
-                        .width(80.0)
+                        .width(70.0)
                         .height(30.0)
-                        .hidden(move || !shown.get())
-                        .on_click(move || s.set(s.get() + 1))
+                        .on_click(move || l.set(l.get() + 1))
                         .button_role(ButtonRole::Default),
                 )
                 .into()
@@ -3475,6 +3485,7 @@ fn popover_return_clicks_an_enabled_default_role_surface_before_the_default_butt
         (1, 2),
         "a disabled surface is skipped"
     );
+    assert_eq!(later.get(), 0, "the last one");
 }
 
 /// GNOME gives Return to a focused clickable surface; once disabled (with

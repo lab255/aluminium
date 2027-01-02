@@ -923,6 +923,32 @@ fn a_drop_down_out_of_view_is_scrolled_to() {
     assert_eq!(presses, 0);
 }
 
+/// A drawn slider below the visible part of its scroll view (`gallery-rs`, on
+/// Windows) is scrolled to, and the press sets it in the reference too.
+#[test]
+fn a_drawn_slider_out_of_view_is_set_in_both() {
+    use aluminium_core::theme::{ControlStyle, ThemeScope};
+    let app = || {
+        App::new().window(
+            Window::new("w", || {
+                let level = signal(0.2);
+                let slider = Slider::new(0.0, 1.0).bind(level).test_id("level");
+                let rows = Column::new()
+                    .child(Column::new().height(900.0))
+                    .child(slider)
+                    .child(Text::dynamic(move || format!("{:.1}", level.get())));
+                Scroll::new(ThemeScope::control_style(ControlStyle::Themed, rows)).into()
+            })
+            .size(480.0, 360.0),
+        )
+    };
+    let scenario = Scenario::new("level", app)
+        .set_value(Locator::test_id("level"), 0.8)
+        .expect_shown("0.8");
+    let mut target = DriverTarget::new(HeadlessDriver::new(app()), app());
+    run(&scenario, &mut target).expect("the same in both");
+}
+
 /// Astra's reproduction: a driver with a 14pt body font and a builder that
 /// adds a label for it. The reference kept the default 13pt, so it had one
 /// label where the driver had two, under other ids.

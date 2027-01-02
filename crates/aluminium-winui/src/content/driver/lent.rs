@@ -46,6 +46,7 @@ lent! {
         window_content_limit(window: WindowId) -> Option<(f32, f32)>;
         reported_window_insets(window: WindowId) -> Option<WindowInsets>;
         window_hwnd(window: WindowId) -> Option<HWND>;
+        set_cues(hwnd: HWND, shown: bool);
         refusals() -> Vec<String>;
         window_scale(window: WindowId) -> f32;
         alert_titles(window: WindowId) -> Vec<String>;

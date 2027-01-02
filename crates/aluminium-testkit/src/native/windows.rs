@@ -15,7 +15,7 @@ use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, IsWindow, IsWindowVisible, PostMessageW, SendMessageW, SC_CLOSE,
-    WM_CHANGEUISTATE, WM_QUERYUISTATE, WM_SYSCOMMAND,
+    WM_QUERYUISTATE, WM_SYSCOMMAND,
 };
 
 /// The adapters from the test kit's inputs to the methods
@@ -175,7 +175,7 @@ pub(super) const WEB_LOAD_WAIT: Duration = Duration::from_secs(20);
 /// The Win32 driver, with window actions through the top-level `HWND`.
 pub struct NativeDriver {
     pub driver: Win32TestDriver,
-    /// Whether the app runs with `Auto` pinned to `Native` ([`launch`]),
+    /// Whether the app runs with `Auto` pinned to `Native` ([`pin_native`]),
     /// which the shadow then gets too; [`launch_production`] keeps `Auto`.
     pinned: bool,
     /// The environment [`steady_for_capture`] holds the app in, for the
@@ -290,28 +290,54 @@ fn open_menu_items() -> Option<Vec<String>> {
     }
 }
 
-/// Start `app` on Win32 with the headless text measurer, with the native
-/// control tier pinned.
+/// Which controls [`launch_with_metrics`] gives an app that does not say
+/// (`ControlStyle::Auto`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Controls {
+    /// What an app gets on Windows: drawn ones
+    /// (`controls::AUTO_RESOLVES_THEMED`).
+    Auto,
+    /// The common controls.
+    Native,
+}
+
+/// Start `app` on Win32 as an app runs there, with the platform's metrics, and
+/// with the headless text measurer, so that a headless reference on the same
+/// metrics has the same frames: what the conformance scenarios run on, once for
+/// each of `controls`.
+pub fn launch_with_metrics(app: App, controls: Controls) -> Result<NativeDriver, String> {
+    let pinned = controls == Controls::Native;
+    let app = if pinned { pin_native(app) } else { app };
+    let measurer = HeuristicMeasurer::for_platform(aluminium_core::Platform::Windows);
+    let driver =
+        Win32TestDriver::with_platform_metrics(app, measurer).map_err(|e| e.to_string())?;
+    started(driver, pinned)
+}
+
+/// Start `app` on Win32 with the headless text measurer and the core's own
+/// metrics, which are a Mac's, with the native control tier pinned: for a check
+/// that models the layout with those (`polish`).
 ///
 /// A target over this driver is compared against a headless reference,
 /// which resolves `ControlStyle::Auto` with the headless backend's
-/// capabilities (native). Win32 resolves `Auto` to the themed tier
-/// (`controls::AUTO_RESOLVES_THEMED`), so the conformance scenarios pin
-/// `Auto` to `Native` to keep testing the native widgets against the
-/// reference, as the Win32 unit tests do. The pin wraps the app's own
+/// capabilities (native). The pin wraps the app's own
 /// theme (`App::map_theme`), so an app that sets a theme keeps it, and a
 /// theme that names a style (a design kit's `Themed`) is drawn in it on
 /// both sides. [`launch_production`] (visual captures) keeps `Auto`, so
 /// the Windows gallery capture shows the themed tier a user gets.
 pub fn launch(app: App) -> Result<NativeDriver, String> {
     let app = pin_native(app);
-    let mut driver =
+    let driver =
         Win32TestDriver::with_measurer(app, HeuristicMeasurer).map_err(|e| e.to_string())?;
+    started(driver, true)
+}
+
+fn started(mut driver: Win32TestDriver, pinned: bool) -> Result<NativeDriver, String> {
     super::start_light!(driver);
     driver.pump(super::STARTUP);
     let mut native = NativeDriver {
         driver,
-        pinned: true,
+        pinned,
         held: None,
         pinned_cues: HashSet::new(),
         menu_watch: None,
@@ -403,26 +429,6 @@ fn steady_for_capture(native: &mut NativeDriver) -> String {
     super::accent_line(accent)
 }
 
-/// Show or hide the keyboard cues (focus visuals and underlined letters) of
-/// the top-level window `hwnd` and everything in it, as after a key or a
-/// click.
-fn set_cues(hwnd: HWND, shown: bool) {
-    const UIS_SET: usize = 1;
-    const UIS_CLEAR: usize = 2;
-    const UISF_HIDEFOCUS_AND_ACCEL: usize = 0x1 | 0x2;
-    let action = if shown { UIS_CLEAR } else { UIS_SET };
-    // SAFETY: a plain message to a live window of this thread; the default
-    // procedure tells the windows inside.
-    unsafe {
-        SendMessageW(
-            hwnd,
-            WM_CHANGEUISTATE,
-            Some(WPARAM(action | (UISF_HIDEFOCUS_AND_ACCEL << 16))),
-            None,
-        );
-    }
-}
-
 /// Whether the top-level window `hwnd` shows its focus visuals.
 fn cues_shown(hwnd: HWND) -> bool {
     const UISF_HIDEFOCUS: isize = 0x1;
@@ -459,12 +465,12 @@ impl NativeDriver {
             };
             there.insert(owner.0 as isize);
             if self.pinned_cues.insert(owner.0 as isize) {
-                set_cues(owner, false);
+                self.driver.set_cues(owner, false);
             }
             for alert in self.driver.alert_dialogs(window) {
                 there.insert(alert.0 as isize);
                 if self.pinned_cues.insert(alert.0 as isize) {
-                    set_cues(alert, cues_shown(owner));
+                    self.driver.set_cues(alert, cues_shown(owner));
                 }
             }
         }
@@ -561,7 +567,7 @@ impl BackendTestDriver for NativeDriver {
         };
         let window = self.driver.window_of(id).and_then(|w| self.hwnd(w));
         if let (Some(shown), Some(window), true) = (shown, window, self.held.is_some()) {
-            set_cues(window, shown);
+            self.driver.set_cues(window, shown);
         }
         self.driver.perform(id, action);
         self.keep_on_screen();
@@ -1169,19 +1175,19 @@ mod tests {
         native.perform(button.expect("the button"), NativeAction::Click);
         native.pump(Duration::from_millis(400));
         let alert = native.driver.alert_dialogs(window)[0];
-        let mut take = || {
-            let image = TestDriverExt::capture(&mut native, window).expect("a capture");
+        let take = |native: &mut NativeDriver| {
+            let image = TestDriverExt::capture(native, window).expect("a capture");
             image.pixels
         };
         // A click opened it, whatever input the desktop had last.
-        let first = take();
-        set_cues(alert, false);
-        assert!(take() == first, "no ring");
+        let first = take(&mut native);
+        native.driver.set_cues(alert, false);
+        assert!(take(&mut native) == first, "no ring");
         // The input in it decides from then on, and stays.
-        set_cues(alert, true);
-        let ringed = take();
+        native.driver.set_cues(alert, true);
+        let ringed = take(&mut native);
         assert!(ringed != first, "a key rings it");
-        assert!(take() == ringed, "still");
+        assert!(take(&mut native) == ringed, "still");
     }
 
     /// A capture leaves the cues as the input left them: a real Tab shows

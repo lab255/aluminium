@@ -40,6 +40,7 @@ const UIS_SET: usize = 1;
 const UIS_CLEAR: usize = 2;
 const UIS_INITIALIZE: usize = 3;
 const UISF_HIDEFOCUS: usize = 0x1;
+const UISF_HIDEACCEL: usize = 0x2;
 
 thread_local! {
     /// The key being delivered, if one is.
@@ -166,6 +167,13 @@ impl Drop for KeyPress<'_> {
 pub(super) fn start(hwnd: HWND) {
     change(hwnd, UIS_INITIALIZE);
     set(hwnd, false);
+}
+
+/// For a test driver: show or hide the focus visual of `hwnd`'s window and the
+/// underlined letters, as a key or a press there would.
+pub(super) fn pin(hwnd: HWND, shown: bool) {
+    let action = if shown { UIS_CLEAR } else { UIS_SET };
+    change(hwnd, action | ((UISF_HIDEFOCUS | UISF_HIDEACCEL) << 16));
 }
 
 /// A `WM_CHANGEUISTATE` that arrives at a top-level window. One that is not

@@ -380,6 +380,9 @@ struct StandingState {
     /// Held, or a key was pressed that closed nothing.
     waiting: bool,
     answer: Option<Answer>,
+    /// It opened with an answer armed beforehand: a click that has not
+    /// closed it, or a key that is not typed yet.
+    armed: bool,
     /// A key was pressed, and the next tick says whether it closed it.
     pressed: bool,
     closed: bool,
@@ -393,7 +396,7 @@ impl Standing {
     /// An answer is under way: what it does is not known yet.
     fn is_answering(&self) -> bool {
         let state = self.lock();
-        !state.closed && (state.pressed || state.answer.is_some())
+        !state.closed && (state.armed || state.pressed || state.answer.is_some())
     }
 
     /// Give it `armed`, if it waits for an answer.
@@ -449,6 +452,7 @@ impl Answering {
                 buttons: buttons.len(),
                 state: Mutex::new(StandingState {
                     waiting: answer == Answer::Hold,
+                    armed: answer != Answer::Hold,
                     ..StandingState::default()
                 }),
             })
@@ -523,7 +527,9 @@ impl Answering {
         match offered.or(self.next.take()) {
             Some(Answer::Click(button)) => click(dialog, button),
             Some(Answer::Key(vk)) => {
-                standing.lock().pressed = true;
+                let mut state = standing.lock();
+                (state.armed, state.pressed) = (false, true);
+                drop(state);
                 type_key(dialog, vk);
             }
             Some(Answer::Hold) | None => {}
@@ -578,10 +584,14 @@ pub(super) fn held_one_is_opening(shared: &Shared) -> bool {
     alerts.notices.iter().any(|n| n.held_and_opening())
 }
 
-/// Whether an answer of the driver's to an alert is under way.
+/// Whether an answer of the driver's to an alert is under way: one is up
+/// that has its answer, or the next to open has one armed.
 pub(super) fn one_is_answering(shared: &Shared) -> bool {
+    let armed = shared.alert_responses.borrow();
+    let armed = armed.as_ref().is_some_and(|armed| !armed.is_empty());
     let alerts = shared.alerts.borrow();
     alerts.standing.iter().any(|one| one.is_answering())
+        || (armed && alerts.showing.is_none() && !alerts.pending.is_empty())
 }
 
 /// The dialogs on screen for `window`'s alerts, front first.
