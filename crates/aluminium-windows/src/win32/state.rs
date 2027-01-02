@@ -232,9 +232,9 @@ pub(super) struct WidgetData {
     /// and the last position reported, logical points.
     pub(super) capture: Option<PointerButton>,
     pub(super) last_pointer: (f32, f32),
-    /// The position of the last `WM_MOUSEMOVE`, reported or not, device
+    /// Where the last `WM_MOUSEMOVE` was, reported or not, device
     /// pixels: Windows repeats the message for a pointer that did not move.
-    pub(super) last_move: Option<(i32, i32)>,
+    pub(super) last_move: Option<super::pointer::Place>,
     /// A Surface's corner radii, shadow and opacity, and a Shape's
     /// drawing props (`draw.rs`).
     pub(super) radii: aluminium_core::protocol::CornerRadii,
