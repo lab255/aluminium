@@ -310,8 +310,11 @@ impl OverlayMount {
     /// Count this dialog or popover ([`SurfaceCounts`]).
     pub(crate) fn count(&self, count: impl FnOnce(&mut SurfaceCounts)) {
         if let Some(core) = self.core.upgrade() {
-            if let Ok(mut inner) = core.try_borrow_mut() {
-                count(&mut inner.presentation.chrome.surfaces);
+            if let Ok(inner) = core.try_borrow() {
+                let surfaces = &inner.presentation.chrome.surfaces;
+                let mut now = surfaces.get();
+                count(&mut now);
+                surfaces.set(now);
             }
         }
     }
