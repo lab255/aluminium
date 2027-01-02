@@ -5,8 +5,9 @@
 //! keys that a test sends it within milliseconds, in this process and in later ones. What
 //! Windows does there is unknown. At a person's pace such a menu took every choice.
 //!
-//! The test harness knows no order but that of the names. So the cases of native menus
-//! call [`no_finger_yet`], which fails with the reason where a finger came first.
+//! The test harness knows no order but that of the names, and this module's comes after
+//! those of all others that open a window (`tests_`). The cases of native menus call
+//! [`no_finger_yet`], which fails with the reason where a finger came first.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -46,7 +47,7 @@ static HAD_FINGER: AtomicBool = AtomicBool::new(false);
 pub(super) fn no_finger_yet() {
     assert!(
         !HAD_FINGER.load(Ordering::SeqCst),
-        "a finger came before a case of a native menu: see the top of tests_touch.rs"
+        "a finger came before a case of a native menu: see the top of tests_with_fingers.rs"
     );
 }
 
